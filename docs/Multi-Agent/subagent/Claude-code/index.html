@@ -1,71 +1,73 @@
 <!DOCTYPE html>
 <html lang="en" dir="ltr">
 <head>
-  <meta charset="UTF-8">
+  <!--
+Made with Book Theme
+https://github.com/alex-shpak/hugo-book
+-->
+
+<meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="description" content="
-  Claude Code Subagent 原理与设计实现深度解析
-  #
-
-
-&ldquo;Fork yourself when the intermediate tool output isn&rsquo;t worth keeping in your context.&rdquo; — Claude Code source code comments, src/tools/AgentTool/prompt.ts
-
+<meta name="description" content="Claude Code Subagent 原理与设计实现深度解析# “Fork yourself when the intermediate tool output isn’t worth keeping in your context.” — Claude Code source code comments, src/tools/AgentTool/prompt.ts
 作为 AI 编码代理领域的标杆产品，Claude Code（Anthropic）的 Subagent 系统代表了一种对 上下文隔离、并行执行和专业化分工 的精妙工程实践。本文深入源码与官方文档，逐层拆解其设计哲学与实现细节。
-
-
-  一、引言：为什么需要 Subagent？
-  #
-
-大语言模型面临一个根本矛盾：上下文窗口是有限的，而代码库是无限的。
+一、引言：为什么需要 Subagent？# 大语言模型面临一个根本矛盾：上下文窗口是有限的，而代码库是无限的。
 当代理需要同时完成以下工作时，单一会话必然陷入困境：
-
-搜索某个 API 调用模式出现在哪些文件中（探索型）
-修改 3 个相关文件（实现型）
-阅读 2000 行日志分析错误原因（研究型）
-
-如果这些工作都在同一个会话中进行，探索产生的大量中间结果会迅速污染上下文窗口，挤占实现所需的上下文空间。Anthropic 的解决方案是 Subagent —— 将探索、研究和实现委派到独立的上下文窗口中，主会话只接收精炼的摘要。
-这与 Designing Data-Intensive Applications（DDIA）中 &ldquo;分离关注点&rdquo; 的设计原则一致：将上下文敏感的工作（探索）与上下文无关的工作（实现）解耦，使系统各部分可以独立扩展。
-
-
-  二、系统总览：四层 Agent 架构
-  #
-
-Claude Code 并非只有一个 &ldquo;子代理&rdquo; 概念，而是构建了 四层递进的代理体系：">
+搜索某个 API 调用模式出现在哪些文件中（探索型） 修改 3 个相关文件（实现型） 阅读 2000 行日志分析错误原因（研究型） 如果这些工作都在同一个会话中进行，探索产生的大量中间结果会迅速污染上下文窗口，挤占实现所需的上下文空间。Anthropic 的解决方案是 Subagent —— 将探索、研究和实现委派到独立的上下文窗口中，主会话只接收精炼的摘要。
+这与 Designing Data-Intensive Applications（DDIA）中 “分离关注点” 的设计原则一致：将上下文敏感的工作（探索）与上下文无关的工作（实现）解耦，使系统各部分可以独立扩展。
+二、系统总览：四层 Agent 架构# Claude Code 并非只有一个 “子代理” 概念，而是构建了 四层递进的代理体系：
+层次 实现方式 通信模式 适用场景 主会话（Lead） Claude Code REPL 用户交互 日常编码、协调工作 Subagent Agent tool，同一进程内独立 API 调用 单向：结果回传父会话 探索、研究、代码审查 Fork（派生） 隐式 fork，共享父会话 prompt cache 异步通知，不拉取中间结果 “中间输出不值得保留&#34;的任务 Agent Teams 独立 Claude Code 进程 &#43; tmux/进程内 双向：共享 TaskList &#43; Mailbox 需要相互协作的并行工作 ┌─────────────────────────────────────────────────────────────┐ │ 主会话（Lead） │ │ ┌──────────────┐ ┌──────────────┐ ┌───────────────────┐ │ │ │ Subagent │ │ Fork │ │ Agent Teammate │ │ │ │ (独立API) │ │ (共享cache) │ │ (独立进程) │ │ │ │ 结果回传 │ │ 异步通知 │ │ 双向通信 │ │ │ └──────────────┘ └──────────────┘ └───────────────────┘ │ │ │ │ Agent tool ──────────────────────────────► 调度层 │ │ spawnMultiAgent.ts ─────────────────────► 团队协调 │ └─────────────────────────────────────────────────────────────┘源码参考：
+">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#343a40">
 <meta name="color-scheme" content="light dark"><meta property="og:url" content="https://www6v.github.io/www6vAIGC/docs/Multi-Agent/subagent/Claude-code/">
   <meta property="og:site_name" content="Modern Agent">
   <meta property="og:title" content="Modern Agent">
-  <meta property="og:description" content="Claude Code Subagent 原理与设计实现深度解析 # “Fork yourself when the intermediate tool output isn’t worth keeping in your context.” — Claude Code source code comments, src/tools/AgentTool/prompt.ts
+  <meta property="og:description" content="Claude Code Subagent 原理与设计实现深度解析# “Fork yourself when the intermediate tool output isn’t worth keeping in your context.” — Claude Code source code comments, src/tools/AgentTool/prompt.ts
 作为 AI 编码代理领域的标杆产品，Claude Code（Anthropic）的 Subagent 系统代表了一种对 上下文隔离、并行执行和专业化分工 的精妙工程实践。本文深入源码与官方文档，逐层拆解其设计哲学与实现细节。
-一、引言：为什么需要 Subagent？ # 大语言模型面临一个根本矛盾：上下文窗口是有限的，而代码库是无限的。
+一、引言：为什么需要 Subagent？# 大语言模型面临一个根本矛盾：上下文窗口是有限的，而代码库是无限的。
 当代理需要同时完成以下工作时，单一会话必然陷入困境：
 搜索某个 API 调用模式出现在哪些文件中（探索型） 修改 3 个相关文件（实现型） 阅读 2000 行日志分析错误原因（研究型） 如果这些工作都在同一个会话中进行，探索产生的大量中间结果会迅速污染上下文窗口，挤占实现所需的上下文空间。Anthropic 的解决方案是 Subagent —— 将探索、研究和实现委派到独立的上下文窗口中，主会话只接收精炼的摘要。
 这与 Designing Data-Intensive Applications（DDIA）中 “分离关注点” 的设计原则一致：将上下文敏感的工作（探索）与上下文无关的工作（实现）解耦，使系统各部分可以独立扩展。
-二、系统总览：四层 Agent 架构 # Claude Code 并非只有一个 “子代理” 概念，而是构建了 四层递进的代理体系：">
+二、系统总览：四层 Agent 架构# Claude Code 并非只有一个 “子代理” 概念，而是构建了 四层递进的代理体系：
+层次 实现方式 通信模式 适用场景 主会话（Lead） Claude Code REPL 用户交互 日常编码、协调工作 Subagent Agent tool，同一进程内独立 API 调用 单向：结果回传父会话 探索、研究、代码审查 Fork（派生） 隐式 fork，共享父会话 prompt cache 异步通知，不拉取中间结果 “中间输出不值得保留&#34;的任务 Agent Teams 独立 Claude Code 进程 &#43; tmux/进程内 双向：共享 TaskList &#43; Mailbox 需要相互协作的并行工作 ┌─────────────────────────────────────────────────────────────┐ │ 主会话（Lead） │ │ ┌──────────────┐ ┌──────────────┐ ┌───────────────────┐ │ │ │ Subagent │ │ Fork │ │ Agent Teammate │ │ │ │ (独立API) │ │ (共享cache) │ │ (独立进程) │ │ │ │ 结果回传 │ │ 异步通知 │ │ 双向通信 │ │ │ └──────────────┘ └──────────────┘ └───────────────────┘ │ │ │ │ Agent tool ──────────────────────────────► 调度层 │ │ spawnMultiAgent.ts ─────────────────────► 团队协调 │ └─────────────────────────────────────────────────────────────┘源码参考：">
   <meta property="og:locale" content="en">
   <meta property="og:type" content="website">
+
+
+  <meta itemprop="name" content="Modern Agent">
+  <meta itemprop="description" content="Claude Code Subagent 原理与设计实现深度解析# “Fork yourself when the intermediate tool output isn’t worth keeping in your context.” — Claude Code source code comments, src/tools/AgentTool/prompt.ts
+作为 AI 编码代理领域的标杆产品，Claude Code（Anthropic）的 Subagent 系统代表了一种对 上下文隔离、并行执行和专业化分工 的精妙工程实践。本文深入源码与官方文档，逐层拆解其设计哲学与实现细节。
+一、引言：为什么需要 Subagent？# 大语言模型面临一个根本矛盾：上下文窗口是有限的，而代码库是无限的。
+当代理需要同时完成以下工作时，单一会话必然陷入困境：
+搜索某个 API 调用模式出现在哪些文件中（探索型） 修改 3 个相关文件（实现型） 阅读 2000 行日志分析错误原因（研究型） 如果这些工作都在同一个会话中进行，探索产生的大量中间结果会迅速污染上下文窗口，挤占实现所需的上下文空间。Anthropic 的解决方案是 Subagent —— 将探索、研究和实现委派到独立的上下文窗口中，主会话只接收精炼的摘要。
+这与 Designing Data-Intensive Applications（DDIA）中 “分离关注点” 的设计原则一致：将上下文敏感的工作（探索）与上下文无关的工作（实现）解耦，使系统各部分可以独立扩展。
+二、系统总览：四层 Agent 架构# Claude Code 并非只有一个 “子代理” 概念，而是构建了 四层递进的代理体系：
+层次 实现方式 通信模式 适用场景 主会话（Lead） Claude Code REPL 用户交互 日常编码、协调工作 Subagent Agent tool，同一进程内独立 API 调用 单向：结果回传父会话 探索、研究、代码审查 Fork（派生） 隐式 fork，共享父会话 prompt cache 异步通知，不拉取中间结果 “中间输出不值得保留&#34;的任务 Agent Teams 独立 Claude Code 进程 &#43; tmux/进程内 双向：共享 TaskList &#43; Mailbox 需要相互协作的并行工作 ┌─────────────────────────────────────────────────────────────┐ │ 主会话（Lead） │ │ ┌──────────────┐ ┌──────────────┐ ┌───────────────────┐ │ │ │ Subagent │ │ Fork │ │ Agent Teammate │ │ │ │ (独立API) │ │ (共享cache) │ │ (独立进程) │ │ │ │ 结果回传 │ │ 异步通知 │ │ 双向通信 │ │ │ └──────────────┘ └──────────────┘ └───────────────────┘ │ │ │ │ Agent tool ──────────────────────────────► 调度层 │ │ spawnMultiAgent.ts ─────────────────────► 团队协调 │ └─────────────────────────────────────────────────────────────┘源码参考：">
+  <meta itemprop="wordCount" content="2080">
+
 <title>Claude Code | Modern Agent</title>
 <link rel="icon" href="/www6vAIGC/favicon.png" >
 <link rel="manifest" href="/www6vAIGC/manifest.json">
 <link rel="canonical" href="https://www6v.github.io/www6vAIGC/docs/Multi-Agent/subagent/Claude-code/">
-<link rel="stylesheet" href="/www6vAIGC/book.min.3257a7ce7c061eb5dfc72257c356229b1470dc77ce9b982ac220c02542f9f04f.css" integrity="sha256-MlenznwGHrXfxyJXw1YimxRw3HfOm5gqwiDAJUL58E8=" crossorigin="anonymous">
+<link rel="stylesheet" href="/www6vAIGC/book.min.cc2c524ed250aac81b23d1f4af87344917b325208841feca0968fe450f570575.css" integrity="sha256-zCxSTtJQqsgbI9H0r4c0SRezJSCIQf7KCWj&#43;RQ9XBXU=" crossorigin="anonymous">
+
+
   <script defer src="/www6vAIGC/fuse.min.js"></script>
-  <script defer src="/www6vAIGC/en.search.min.f3ee782c641625722f466dc572921ac7db58f913605ee2172838db06267f9097.js" integrity="sha256-8&#43;54LGQWJXIvRm3FcpIax9tY&#43;RNgXuIXKDjbBiZ/kJc=" crossorigin="anonymous"></script>
+  <script defer src="/www6vAIGC/en.search.min.0db58e2a6fd69d01a92b18510eae8e82487e0bf381eefa898b1c8ab6dba02da6.js" integrity="sha256-DbWOKm/WnQGpKxhRDq6Ogkh&#43;C/OB7vqJixyKttugLaY=" crossorigin="anonymous"></script>
+
+
 <link rel="alternate" type="application/rss+xml" href="https://www6v.github.io/www6vAIGC/docs/Multi-Agent/subagent/Claude-code/index.xml" title="Modern Agent" />
-<!--
-Made with Book Theme
-https://github.com/alex-shpak/hugo-book
--->
+
   
 </head>
-<body dir="ltr">
+<body dir="ltr" class="book-kind-section book-type-docs">
   <input type="checkbox" class="hidden toggle" id="menu-control" />
   <input type="checkbox" class="hidden toggle" id="toc-control" />
   <main class="container flex">
-    <aside class="book-menu">
-      <div class="book-menu-content">
-        
+    
+<aside class="book-menu">
+  <div class="book-menu-content">
+    
   <nav>
 <h2 class="book-brand">
   <a class="flex align-center" href="/www6vAIGC/"><span>Modern Agent</span>
@@ -74,13 +76,14 @@ https://github.com/alex-shpak/hugo-book
 
 
 <div class="book-search hidden">
-  <input type="text" id="book-search-input" placeholder="Search" aria-label="Search" maxlength="64" data-hotkeys="s/" />
+  <input id="book-search-input" type="text" 
+    placeholder="Search"
+    aria-label="Search"
+    maxlength="64" data-hotkeys="s/" />
   <div class="book-search-spinner hidden"></div>
   <ul id="book-search-results"></ul>
 </div>
 <script>document.querySelector(".book-search").classList.remove("hidden")</script>
-
-
 
 
 
@@ -105,8 +108,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-8eeae87632e610dbb7fc73d309f4a86d" class="toggle"  />
-    <label for="section-8eeae87632e610dbb7fc73d309f4a86d" class="flex justify-between">
-      <a role="button" class="">RAG</a>
+    <label for="section-8eeae87632e610dbb7fc73d309f4a86d" class="flex">
+      <a role="button" class="">
+        RAG</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -121,8 +126,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-098fde1b4be868f62390668d03d7d338" class="toggle"  />
-    <label for="section-098fde1b4be868f62390668d03d7d338" class="flex justify-between">
-      <a role="button" class="">Overview</a>
+    <label for="section-098fde1b4be868f62390668d03d7d338" class="flex">
+      <a role="button" class="">
+        Overview</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -136,7 +143,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/Overview/RAG/" class="">(综述)RAG &#43;</a>
+    <a href="/www6vAIGC/docs/RAG/Overview/RAG/" class="">
+      (综述)RAG &#43;</a>
   
 
           
@@ -154,7 +162,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/Overview/RAGModularRAG/" class="">(原理)Modular RAG &#43;</a>
+    <a href="/www6vAIGC/docs/RAG/Overview/RAGModularRAG/" class="">
+      (原理)Modular RAG &#43;</a>
   
 
           
@@ -172,7 +181,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/Overview/RAGPerformance/" class="">(原理)Advanced RAG &#43;</a>
+    <a href="/www6vAIGC/docs/RAG/Overview/RAGPerformance/" class="">
+      (原理)Advanced RAG &#43;</a>
   
 
           
@@ -190,7 +200,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/Overview/RAGEval/" class="">RAG 评估</a>
+    <a href="/www6vAIGC/docs/RAG/Overview/RAGEval/" class="">
+      RAG 评估</a>
   
 
           
@@ -208,7 +219,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/Overview/RAGSFT/" class="">RAG vs SFT</a>
+    <a href="/www6vAIGC/docs/RAG/Overview/RAGSFT/" class="">
+      RAG vs SFT</a>
   
 
           
@@ -232,8 +244,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-7c089cd98011270279a8c4693580483e" class="toggle"  />
-    <label for="section-7c089cd98011270279a8c4693580483e" class="flex justify-between">
-      <a role="button" class="">实战 *</a>
+    <label for="section-7c089cd98011270279a8c4693580483e" class="flex">
+      <a role="button" class="">
+        实战 *</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -247,7 +261,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/RAGBestPractice/" class="">(Work)RAG 最佳实践 &#43;</a>
+    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/RAGBestPractice/" class="">
+      (Work)RAG 最佳实践 &#43;</a>
   
 
           
@@ -265,7 +280,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/RAG-ant/" class="">(蚂蚁)RAG</a>
+    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/RAG-ant/" class="">
+      (蚂蚁)RAG</a>
   
 
           
@@ -283,7 +299,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/RAGPractice/" class="">(实战)RAG</a>
+    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/RAGPractice/" class="">
+      (实战)RAG</a>
   
 
           
@@ -301,7 +318,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/RAGFailure/" class="">(Work)RAG 故障点 &#43;</a>
+    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/RAGFailure/" class="">
+      (Work)RAG 故障点 &#43;</a>
   
 
           
@@ -319,7 +337,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/RAGOptimize/" class="">RAG 优化 *</a>
+    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/RAGOptimize/" class="">
+      RAG 优化 *</a>
   
 
           
@@ -337,7 +356,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <span>framework</span>
+    <a>
+      framework</a>
   
 
           
@@ -350,25 +370,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/framework/RAGFramework/" class="">RAG Framework</a>
-  
-
-          
-  <ul>
-    
-  </ul>
-
-        </li>
-      
-    
-      
-        <li>
-          
-  
-  
-
-  
-    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/framework/RAGchatchat/" class="">(框架)RAG Langchain-Chatchat</a>
+    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/framework/RAGFramework/" class="">
+      RAG Framework</a>
   
 
           
@@ -386,7 +389,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/framework/RAGQanything/" class="">(框架) Qanything</a>
+    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/framework/RAGchatchat/" class="">
+      (框架)RAG Langchain-Chatchat</a>
   
 
           
@@ -404,7 +408,27 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/framework/RAGRAGflow/" class="">(框架)RAGflow &#43;</a>
+    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/framework/RAGQanything/" class="">
+      (框架) Qanything</a>
+  
+
+          
+  <ul>
+    
+  </ul>
+
+        </li>
+      
+    
+      
+        <li>
+          
+  
+  
+
+  
+    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/framework/RAGRAGflow/" class="">
+      (框架)RAGflow &#43;</a>
   
 
           
@@ -427,7 +451,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/RAG_recall/" class="">Rag Recall</a>
+    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/RAG_recall/" class="">
+      Rag Recall</a>
   
 
           
@@ -445,7 +470,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/RAG_recall_1/" class="">Rag Recall 1</a>
+    <a href="/www6vAIGC/docs/RAG/%E5%AE%9E%E6%88%98/RAG_recall_1/" class="">
+      Rag Recall 1</a>
   
 
           
@@ -469,8 +495,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-00e0992ed3785617d99441f38424d443" class="toggle"  />
-    <label for="section-00e0992ed3785617d99441f38424d443" class="flex justify-between">
-      <a role="button" class="">Pattern</a>
+    <label for="section-00e0992ed3785617d99441f38424d443" class="flex">
+      <a role="button" class="">
+        Pattern</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -484,7 +512,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/Pattern/RAGPattern/" class="">(原理) RAG Pattern *</a>
+    <a href="/www6vAIGC/docs/RAG/Pattern/RAGPattern/" class="">
+      (原理) RAG Pattern *</a>
   
 
           
@@ -502,7 +531,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <span>Agentic RAG</span>
+    <a>
+      Agentic RAG</a>
   
 
           
@@ -515,61 +545,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/Pattern/Agentic-RAG/AgenticRAG/" class="">(原理|实战)Agentic RAG &#43;</a>
-  
-
-          
-  <ul>
-    
-  </ul>
-
-        </li>
-      
-    
-      
-        <li>
-          
-  
-  
-
-  
-    <a href="/www6vAIGC/docs/RAG/Pattern/Agentic-RAG/RAGSelfReflective/" class="">(原理|实战)Self-Reflective RAG</a>
-  
-
-          
-  <ul>
-    
-  </ul>
-
-        </li>
-      
-    
-  </ul>
-
-        </li>
-      
-    
-      
-        <li>
-          
-  
-  
-
-  
-    <span>KG-RAG</span>
-  
-
-          
-  <ul>
-    
-      
-        <li>
-          
-  
-  
-
-  
-    <a href="/www6vAIGC/docs/RAG/Pattern/KG-RAG/graphRAG/" class="">GraphRAG &#43;</a>
+    <a href="/www6vAIGC/docs/RAG/Pattern/Agentic-RAG/AgenticRAG/" class="">
+      (原理|实战)Agentic RAG &#43;</a>
   
 
           
@@ -587,7 +564,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/Pattern/KG-RAG/RAGKG/" class="">RAG KG</a>
+    <a href="/www6vAIGC/docs/RAG/Pattern/Agentic-RAG/RAGSelfReflective/" class="">
+      (原理|实战)Self-Reflective RAG</a>
   
 
           
@@ -610,7 +588,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <span>Multimodal RAG</span>
+    <a>
+      KG-RAG</a>
   
 
           
@@ -623,7 +602,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/Pattern/Multimodal-RAG/RAGMultimodal/" class="">(Survey)多模态 RAG &#43;</a>
+    <a href="/www6vAIGC/docs/RAG/Pattern/KG-RAG/graphRAG/" class="">
+      GraphRAG &#43;</a>
   
 
           
@@ -641,7 +621,65 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/Pattern/Multimodal-RAG/RAGMultimodalPractice/" class="">(实战)多模态 RAG</a>
+    <a href="/www6vAIGC/docs/RAG/Pattern/KG-RAG/RAGKG/" class="">
+      RAG KG</a>
+  
+
+          
+  <ul>
+    
+  </ul>
+
+        </li>
+      
+    
+  </ul>
+
+        </li>
+      
+    
+      
+        <li>
+          
+  
+  
+
+  
+    <a>
+      Multimodal RAG</a>
+  
+
+          
+  <ul>
+    
+      
+        <li>
+          
+  
+  
+
+  
+    <a href="/www6vAIGC/docs/RAG/Pattern/Multimodal-RAG/RAGMultimodal/" class="">
+      (Survey)多模态 RAG &#43;</a>
+  
+
+          
+  <ul>
+    
+  </ul>
+
+        </li>
+      
+    
+      
+        <li>
+          
+  
+  
+
+  
+    <a href="/www6vAIGC/docs/RAG/Pattern/Multimodal-RAG/RAGMultimodalPractice/" class="">
+      (实战)多模态 RAG</a>
   
 
           
@@ -670,8 +708,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-5e6438c77671b5eb480dd2c40a29deb4" class="toggle"  />
-    <label for="section-5e6438c77671b5eb480dd2c40a29deb4" class="flex justify-between">
-      <a role="button" class="">phase *</a>
+    <label for="section-5e6438c77671b5eb480dd2c40a29deb4" class="flex">
+      <a role="button" class="">
+        phase *</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -685,7 +725,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <span>(Phase)index</span>
+    <a>
+      (Phase)index</a>
   
 
           
@@ -698,7 +739,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/phase/phaseRAGIndex/RAGIndex/" class="">(原理) Index &#43;</a>
+    <a href="/www6vAIGC/docs/RAG/phase/phaseRAGIndex/RAGIndex/" class="">
+      (原理) Index &#43;</a>
   
 
           
@@ -716,7 +758,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/phase/phaseRAGIndex/RAGChunk/" class="">(原理|实战) Chunk &#43;</a>
+    <a href="/www6vAIGC/docs/RAG/phase/phaseRAGIndex/RAGChunk/" class="">
+      (原理|实战) Chunk &#43;</a>
   
 
           
@@ -739,7 +782,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <span>(Phase)pre-retrival</span>
+    <a>
+      (Phase)pre-retrival</a>
   
 
           
@@ -752,25 +796,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/phase/phaseRAGPreRetrieval/QueryRewrite/" class="">(原理|实战)Query Rewrite</a>
-  
-
-          
-  <ul>
-    
-  </ul>
-
-        </li>
-      
-    
-      
-        <li>
-          
-  
-  
-
-  
-    <a href="/www6vAIGC/docs/RAG/phase/phaseRAGPreRetrieval/QueryTransformation/" class="">(原理|实战)Query Transformation</a>
+    <a href="/www6vAIGC/docs/RAG/phase/phaseRAGPreRetrieval/QueryRewrite/" class="">
+      (原理|实战)Query Rewrite</a>
   
 
           
@@ -788,7 +815,27 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/phase/phaseRAGPreRetrieval/RAGRouting/" class="">(原理|实战)Query Routing</a>
+    <a href="/www6vAIGC/docs/RAG/phase/phaseRAGPreRetrieval/QueryTransformation/" class="">
+      (原理|实战)Query Transformation</a>
+  
+
+          
+  <ul>
+    
+  </ul>
+
+        </li>
+      
+    
+      
+        <li>
+          
+  
+  
+
+  
+    <a href="/www6vAIGC/docs/RAG/phase/phaseRAGPreRetrieval/RAGRouting/" class="">
+      (原理|实战)Query Routing</a>
   
 
           
@@ -811,7 +858,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <span>(Phase)post-retrieval</span>
+    <a>
+      (Phase)post-retrieval</a>
   
 
           
@@ -824,7 +872,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/phase/phaseRAGPostRetrieval/RAGFusion/" class="">(原理|实战)RAG Fusion</a>
+    <a href="/www6vAIGC/docs/RAG/phase/phaseRAGPostRetrieval/RAGFusion/" class="">
+      (原理|实战)RAG Fusion</a>
   
 
           
@@ -842,7 +891,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/phase/phaseRAGPostRetrieval/RAGRerank/" class="">(原理|实战)RAG Rerank</a>
+    <a href="/www6vAIGC/docs/RAG/phase/phaseRAGPostRetrieval/RAGRerank/" class="">
+      (原理|实战)RAG Rerank</a>
   
 
           
@@ -871,8 +921,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-1205a3b6d7d0d892a149b0be18b55680" class="toggle"  />
-    <label for="section-1205a3b6d7d0d892a149b0be18b55680" class="flex justify-between">
-      <a role="button" class="">案例</a>
+    <label for="section-1205a3b6d7d0d892a149b0be18b55680" class="flex">
+      <a role="button" class="">
+        案例</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -886,7 +938,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/%E6%A1%88%E4%BE%8B/RAGOpenAI/" class="">(原理)RAG OpenAI案例</a>
+    <a href="/www6vAIGC/docs/RAG/%E6%A1%88%E4%BE%8B/RAGOpenAI/" class="">
+      (原理)RAG OpenAI案例</a>
   
 
           
@@ -904,7 +957,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/RAG/%E6%A1%88%E4%BE%8B/RAGBaichuan/" class="">(原理)RAG Baichuan案例</a>
+    <a href="/www6vAIGC/docs/RAG/%E6%A1%88%E4%BE%8B/RAGBaichuan/" class="">
+      (原理)RAG Baichuan案例</a>
   
 
           
@@ -933,8 +987,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-0883be528cd603181ff8e3bbd53972c2" class="toggle"  />
-    <label for="section-0883be528cd603181ff8e3bbd53972c2" class="flex justify-between">
-      <a role="button" class="">Agent</a>
+    <label for="section-0883be528cd603181ff8e3bbd53972c2" class="flex">
+      <a role="button" class="">
+        Agent</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -949,8 +1005,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-60cbe7eba0e55272c2f7e88142209eee" class="toggle"  />
-    <label for="section-60cbe7eba0e55272c2f7e88142209eee" class="flex justify-between">
-      <a role="button" class="">Overview</a>
+    <label for="section-60cbe7eba0e55272c2f7e88142209eee" class="flex">
+      <a role="button" class="">
+        Overview</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -964,7 +1022,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent/Overview/Agent/" class="">(原理)Agent 架构 &#43;</a>
+    <a href="/www6vAIGC/docs/Agent/Overview/Agent/" class="">
+      (原理)Agent 架构 &#43;</a>
   
 
           
@@ -982,7 +1041,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent/Overview/AgentGuide/" class="">(原理) Agent Guide &#43;</a>
+    <a href="/www6vAIGC/docs/Agent/Overview/AgentGuide/" class="">
+      (原理) Agent Guide &#43;</a>
   
 
           
@@ -1006,8 +1066,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-34b90f1a802a08434ef79ad7e69c7bec" class="toggle"  />
-    <label for="section-34b90f1a802a08434ef79ad7e69c7bec" class="flex justify-between">
-      <a role="button" class="">Practice</a>
+    <label for="section-34b90f1a802a08434ef79ad7e69c7bec" class="flex">
+      <a role="button" class="">
+        Practice</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -1021,7 +1083,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent/Practice/AgentOpt/" class="">(Survey) Agent 优化 &#43;</a>
+    <a href="/www6vAIGC/docs/Agent/Practice/AgentOpt/" class="">
+      (Survey) Agent 优化 &#43;</a>
   
 
           
@@ -1039,7 +1102,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent/Practice/AgentPractice/" class="">(实战)Agent</a>
+    <a href="/www6vAIGC/docs/Agent/Practice/AgentPractice/" class="">
+      (实战)Agent</a>
   
 
           
@@ -1057,7 +1121,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent/Practice/AgentChallenge/" class="">(原理)Agent Challenge</a>
+    <a href="/www6vAIGC/docs/Agent/Practice/AgentChallenge/" class="">
+      (原理)Agent Challenge</a>
   
 
           
@@ -1075,7 +1140,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent/Practice/Agent12Factor/" class="">Agent 12-Factor &#43;</a>
+    <a href="/www6vAIGC/docs/Agent/Practice/Agent12Factor/" class="">
+      Agent 12-Factor &#43;</a>
   
 
           
@@ -1099,8 +1165,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-d23f53c64147d40d7800ad362d50d826" class="toggle"  />
-    <label for="section-d23f53c64147d40d7800ad362d50d826" class="flex justify-between">
-      <a role="button" class="">Reflection</a>
+    <label for="section-d23f53c64147d40d7800ad362d50d826" class="flex">
+      <a role="button" class="">
+        Reflection</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -1114,7 +1182,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent/Reflection/AgentReflection/" class="">Reflection Agent *</a>
+    <a href="/www6vAIGC/docs/Agent/Reflection/AgentReflection/" class="">
+      Reflection Agent *</a>
   
 
           
@@ -1138,8 +1207,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-071bdfde77f8dcb0258746094eb4b7ab" class="toggle"  />
-    <label for="section-071bdfde77f8dcb0258746094eb4b7ab" class="flex justify-between">
-      <a role="button" class="">Planning</a>
+    <label for="section-071bdfde77f8dcb0258746094eb4b7ab" class="flex">
+      <a role="button" class="">
+        Planning</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -1153,7 +1224,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent/Planning/AgentPlanning/" class="">Agent Planning</a>
+    <a href="/www6vAIGC/docs/Agent/Planning/AgentPlanning/" class="">
+      Agent Planning</a>
   
 
           
@@ -1171,7 +1243,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent/Planning/COT/" class="">(原理)COT</a>
+    <a href="/www6vAIGC/docs/Agent/Planning/COT/" class="">
+      (原理)COT</a>
   
 
           
@@ -1189,7 +1262,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent/Planning/AgentPlanAndExecute/" class="">(Work|实战)Plan&amp;Execute,ReWOO</a>
+    <a href="/www6vAIGC/docs/Agent/Planning/AgentPlanAndExecute/" class="">
+      (Work|实战)Plan&amp;Execute,ReWOO</a>
   
 
           
@@ -1207,7 +1281,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent/Planning/AgentPlanning1/agent-planning-principles-to-implementation/" class="">Agent Planning Principles to Implementation</a>
+    <a href="/www6vAIGC/docs/Agent/Planning/AgentPlanning1/agent-planning-principles-to-implementation/" class="">
+      Agent Planning Principles to Implementation</a>
   
 
         </li>
@@ -1231,8 +1306,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-2853751cf001bfb0dbbd0927de99f326" class="toggle"  />
-    <label for="section-2853751cf001bfb0dbbd0927de99f326" class="flex justify-between">
-      <a role="button" class="">Agent Infra</a>
+    <label for="section-2853751cf001bfb0dbbd0927de99f326" class="flex">
+      <a role="button" class="">
+        Agent Infra</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -1247,8 +1324,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-21f3c925847a2d764db6eed92d3a72d8" class="toggle"  />
-    <label for="section-21f3c925847a2d764db6eed92d3a72d8" class="flex justify-between">
-      <a role="button" class="">产品</a>
+    <label for="section-21f3c925847a2d764db6eed92d3a72d8" class="flex">
+      <a role="button" class="">
+        产品</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -1262,7 +1341,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Infra/list/AgentList/" class="">(List)Agent 产品 平台</a>
+    <a href="/www6vAIGC/docs/Agent-Infra/list/AgentList/" class="">
+      (List)Agent 产品 平台</a>
   
 
           
@@ -1286,8 +1366,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-781abe85b1b1e35a22f023c37cdc2d1e" class="toggle"  />
-    <label for="section-781abe85b1b1e35a22f023c37cdc2d1e" class="flex justify-between">
-      <a role="button" class="">API</a>
+    <label for="section-781abe85b1b1e35a22f023c37cdc2d1e" class="flex">
+      <a role="button" class="">
+        API</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -1301,7 +1383,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Infra/api/API/" class="">LLM API</a>
+    <a href="/www6vAIGC/docs/Agent-Infra/api/API/" class="">
+      LLM API</a>
   
 
           
@@ -1319,7 +1402,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Infra/api/openai-api/" class="">Openai Agent API</a>
+    <a href="/www6vAIGC/docs/Agent-Infra/api/openai-api/" class="">
+      Openai Agent API</a>
   
 
           
@@ -1343,8 +1427,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-6a9dcd0bf41cf5d59e7dda4446ded9c9" class="toggle"  />
-    <label for="section-6a9dcd0bf41cf5d59e7dda4446ded9c9" class="flex justify-between">
-      <a role="button" class="">Sandbox</a>
+    <label for="section-6a9dcd0bf41cf5d59e7dda4446ded9c9" class="flex">
+      <a role="button" class="">
+        Sandbox</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -1358,7 +1444,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Infra/Sandbox/Sandbox/" class="">Sandbox</a>
+    <a href="/www6vAIGC/docs/Agent-Infra/Sandbox/Sandbox/" class="">
+      Sandbox</a>
   
 
           
@@ -1376,7 +1463,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Infra/Sandbox/opensource/" class="">Opensource</a>
+    <a href="/www6vAIGC/docs/Agent-Infra/Sandbox/opensource/" class="">
+      Opensource</a>
   
 
           
@@ -1400,8 +1488,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-c1654de4801752aac71344ec5dc9df88" class="toggle"  />
-    <label for="section-c1654de4801752aac71344ec5dc9df88" class="flex justify-between">
-      <a role="button" class="">SDK</a>
+    <label for="section-c1654de4801752aac71344ec5dc9df88" class="flex">
+      <a role="button" class="">
+        SDK</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -1415,7 +1505,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Infra/SDK/sdk%E5%85%BC%E5%AE%B9%E6%80%A7/" class="">AI SDK 向后兼容性*</a>
+    <a href="/www6vAIGC/docs/Agent-Infra/SDK/sdk%E5%85%BC%E5%AE%B9%E6%80%A7/" class="">
+      AI SDK 向后兼容性*</a>
   
 
           
@@ -1433,7 +1524,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Infra/SDK/sdk%E5%85%BC%E5%AE%B9%E6%80%A71/" class="">Sdk兼容性1</a>
+    <a href="/www6vAIGC/docs/Agent-Infra/SDK/sdk%E5%85%BC%E5%AE%B9%E6%80%A71/" class="">
+      Sdk兼容性1</a>
   
 
           
@@ -1462,8 +1554,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-2c61271ac7c69202973604b49e414561" class="toggle"  />
-    <label for="section-2c61271ac7c69202973604b49e414561" class="flex justify-between">
-      <a role="button" class="">Data Agent</a>
+    <label for="section-2c61271ac7c69202973604b49e414561" class="flex">
+      <a role="button" class="">
+        Data Agent</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -1477,7 +1571,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/NL2SQL/NL2SQL/" class="">NL2SQL</a>
+    <a href="/www6vAIGC/docs/NL2SQL/NL2SQL/" class="">
+      NL2SQL</a>
   
 
           
@@ -1495,7 +1590,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/NL2SQL/survey/" class="">(survey)NL2SQL</a>
+    <a href="/www6vAIGC/docs/NL2SQL/survey/" class="">
+      (survey)NL2SQL</a>
   
 
           
@@ -1513,7 +1609,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/NL2SQL/data-agent/" class="">Data agent</a>
+    <a href="/www6vAIGC/docs/NL2SQL/data-agent/" class="">
+      Data agent</a>
   
 
           
@@ -1531,7 +1628,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/NL2SQL/chatBI-Ant/" class="">(蚂蚁)chatbi</a>
+    <a href="/www6vAIGC/docs/NL2SQL/chatBI-Ant/" class="">
+      (蚂蚁)chatbi</a>
   
 
           
@@ -1549,7 +1647,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/NL2SQL/opensource/" class="">(开源)NL2SQL</a>
+    <a href="/www6vAIGC/docs/NL2SQL/opensource/" class="">
+      (开源)NL2SQL</a>
   
 
           
@@ -1573,8 +1672,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-8db98d9b7b3b5bc904fcaee34fa4a644" class="toggle"  />
-    <label for="section-8db98d9b7b3b5bc904fcaee34fa4a644" class="flex justify-between">
-      <a role="button" class="">Agent Memory</a>
+    <label for="section-8db98d9b7b3b5bc904fcaee34fa4a644" class="flex">
+      <a role="button" class="">
+        Agent Memory</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -1589,8 +1690,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-3eaaa418b0bd0fa5ceeb635d5fd5f991" class="toggle"  />
-    <label for="section-3eaaa418b0bd0fa5ceeb635d5fd5f991" class="flex justify-between">
-      <a role="button" class="">Agent Memory</a>
+    <label for="section-3eaaa418b0bd0fa5ceeb635d5fd5f991" class="flex">
+      <a role="button" class="">
+        Agent Memory</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -1604,7 +1707,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/1.agent-memory/AgentMemory1/Agent-Memory1/" class="">Agent Memory 原理</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/1.agent-memory/AgentMemory1/Agent-Memory1/" class="">
+      Agent Memory 原理</a>
   
 
         </li>
@@ -1617,7 +1721,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/1.agent-memory/AgentMemory2/Agent-Memory2/" class="">Agent Memory 实践</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/1.agent-memory/AgentMemory2/Agent-Memory2/" class="">
+      Agent Memory 实践</a>
   
 
         </li>
@@ -1630,7 +1735,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/1.agent-memory/AgentMemory/" class="">Agent  Memory &#43;</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/1.agent-memory/AgentMemory/" class="">
+      Agent  Memory &#43;</a>
   
 
           
@@ -1654,8 +1760,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-b3fb78e8c45928831ce8121f1ff9ffc0" class="toggle"  />
-    <label for="section-b3fb78e8c45928831ce8121f1ff9ffc0" class="flex justify-between">
-      <a role="button" class="">Claude Code</a>
+    <label for="section-b3fb78e8c45928831ce8121f1ff9ffc0" class="flex">
+      <a role="button" class="">
+        Claude Code</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -1669,7 +1777,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/10.Claude-Code/memory-1/" class="">Cloud Code Memory</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/10.Claude-Code/memory-1/" class="">
+      Cloud Code Memory</a>
   
 
           
@@ -1687,7 +1796,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/10.Claude-Code/memory-2/" class="">Cloud Code Memory</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/10.Claude-Code/memory-2/" class="">
+      Cloud Code Memory</a>
   
 
           
@@ -1705,7 +1815,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/10.Claude-Code/Claude-Code-Memory/" class="">Cloud Code Memory 架构[A1]</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/10.Claude-Code/Claude-Code-Memory/" class="">
+      Cloud Code Memory 架构[A1]</a>
   
 
           
@@ -1729,8 +1840,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-ef0ae47e9af3980b931bc4322bc8356a" class="toggle"  />
-    <label for="section-ef0ae47e9af3980b931bc4322bc8356a" class="flex justify-between">
-      <a role="button" class="">Hermes</a>
+    <label for="section-ef0ae47e9af3980b931bc4322bc8356a" class="flex">
+      <a role="button" class="">
+        Hermes</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -1744,7 +1857,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/20.Hermes/Hermes1/" class="">Hermes Memory</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/20.Hermes/Hermes1/" class="">
+      Hermes Memory</a>
   
 
           
@@ -1762,7 +1876,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/20.Hermes/Hermes2/" class="">Hermes Memory</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/20.Hermes/Hermes2/" class="">
+      Hermes Memory</a>
   
 
           
@@ -1780,7 +1895,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/20.Hermes/Hermes/" class="">Hermes Memory[A1]</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/20.Hermes/Hermes/" class="">
+      Hermes Memory[A1]</a>
   
 
           
@@ -1804,8 +1920,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-3389e135f78167625bb07d4dd10faa21" class="toggle"  />
-    <label for="section-3389e135f78167625bb07d4dd10faa21" class="flex justify-between">
-      <a role="button" class="">Openclaw</a>
+    <label for="section-3389e135f78167625bb07d4dd10faa21" class="flex">
+      <a role="button" class="">
+        Openclaw</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -1819,7 +1937,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/30.OpenClaw/MemoryA1/" class="">OpenClaw Memory[A1]</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/30.OpenClaw/MemoryA1/" class="">
+      OpenClaw Memory[A1]</a>
   
 
           
@@ -1843,8 +1962,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-97d0d10620db310120e9d76f47339abd" class="toggle"  />
-    <label for="section-97d0d10620db310120e9d76f47339abd" class="flex justify-between">
-      <a role="button" class="">managed agents</a>
+    <label for="section-97d0d10620db310120e9d76f47339abd" class="flex">
+      <a role="button" class="">
+        managed agents</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -1858,7 +1979,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/40.managed-agents/memorydreaming/" class="">Agent Memory and Dreaming[A1]</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/40.managed-agents/memorydreaming/" class="">
+      Agent Memory and Dreaming[A1]</a>
   
 
           
@@ -1876,7 +1998,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/40.managed-agents/memorydreaming1/" class="">Agent Memory and Dreaming[A1]</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/40.managed-agents/memorydreaming1/" class="">
+      Agent Memory and Dreaming[A1]</a>
   
 
           
@@ -1900,8 +2023,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-01f4408b8da20c56a460cb679148ae44" class="toggle"  />
-    <label for="section-01f4408b8da20c56a460cb679148ae44" class="flex justify-between">
-      <a role="button" class="">Memory *</a>
+    <label for="section-01f4408b8da20c56a460cb679148ae44" class="flex">
+      <a role="button" class="">
+        Memory *</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -1915,7 +2040,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/50.independent/hindsight/" class="">Hindsight</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/50.independent/hindsight/" class="">
+      Hindsight</a>
   
 
           
@@ -1933,7 +2059,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/50.independent/mem0-hermes/Mem0-%E6%BA%90%E7%A0%81%E6%B7%B1%E5%BA%A6%E8%A7%A3%E6%9E%90/" class="">Mem0 源码深度解析</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/50.independent/mem0-hermes/Mem0-%E6%BA%90%E7%A0%81%E6%B7%B1%E5%BA%A6%E8%A7%A3%E6%9E%90/" class="">
+      Mem0 源码深度解析</a>
   
 
         </li>
@@ -1946,7 +2073,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/50.independent/Memory-%E4%B8%8A/" class="">Memory(上) *</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/50.independent/Memory-%E4%B8%8A/" class="">
+      Memory(上) *</a>
   
 
           
@@ -1964,7 +2092,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/50.independent/Memory-%E4%B8%8B/" class="">Memory(下) *</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/50.independent/Memory-%E4%B8%8B/" class="">
+      Memory(下) *</a>
   
 
           
@@ -1988,8 +2117,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-dd113f8e9670def45ce24274cfd439bc" class="toggle"  />
-    <label for="section-dd113f8e9670def45ce24274cfd439bc" class="flex justify-between">
-      <a role="button" class="">OpenViking *</a>
+    <label for="section-dd113f8e9670def45ce24274cfd439bc" class="flex">
+      <a role="button" class="">
+        OpenViking *</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -2003,7 +2134,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/60.OpenViking/openviking-hermes/OpenViking-%E6%BA%90%E7%A0%81%E6%B7%B1%E5%BA%A6%E8%A7%A3%E6%9E%90/" class="">Open Viking 源码深度解析</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/60.OpenViking/openviking-hermes/OpenViking-%E6%BA%90%E7%A0%81%E6%B7%B1%E5%BA%A6%E8%A7%A3%E6%9E%90/" class="">
+      Open Viking 源码深度解析</a>
   
 
         </li>
@@ -2016,7 +2148,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/60.OpenViking/openviking-hermes1/" class="">Openviking Hermes1</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/60.OpenViking/openviking-hermes1/" class="">
+      Openviking Hermes1</a>
   
 
           
@@ -2034,7 +2167,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/60.OpenViking/openViking-openclaw/openviking-architecture-full/" class="">Openviking Architecture Full</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/60.OpenViking/openViking-openclaw/openviking-architecture-full/" class="">
+      Openviking Architecture Full</a>
   
 
         </li>
@@ -2047,7 +2181,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/60.OpenViking/openviking-paper/" class="">OpenViking papers *</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/60.OpenViking/openviking-paper/" class="">
+      OpenViking papers *</a>
   
 
           
@@ -2071,8 +2206,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-2fb6af4564840f8b518b2e0fc46cdf6c" class="toggle"  />
-    <label for="section-2fb6af4564840f8b518b2e0fc46cdf6c" class="flex justify-between">
-      <a role="button" class="">Tencent Memory *</a>
+    <label for="section-2fb6af4564840f8b518b2e0fc46cdf6c" class="flex">
+      <a role="button" class="">
+        Tencent Memory *</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -2086,7 +2223,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/70.Tencent/Tencent-Agent-memory--hermes/TencentDB-Agent-Memory-%E6%BA%90%E7%A0%81%E6%B7%B1%E5%BA%A6%E8%A7%A3%E6%9E%90/" class="">Tencent Db Agent Memory 源码深度解析</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/70.Tencent/Tencent-Agent-memory--hermes/TencentDB-Agent-Memory-%E6%BA%90%E7%A0%81%E6%B7%B1%E5%BA%A6%E8%A7%A3%E6%9E%90/" class="">
+      Tencent Db Agent Memory 源码深度解析</a>
   
 
         </li>
@@ -2099,7 +2237,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Memory/70.Tencent/Tencent-Agent-memory--openclaw/tencentdb-agent-memory-full/" class="">Tencentdb Agent Memory Full</a>
+    <a href="/www6vAIGC/docs/Agent-Memory/70.Tencent/Tencent-Agent-memory--openclaw/tencentdb-agent-memory-full/" class="">
+      Tencentdb Agent Memory Full</a>
   
 
         </li>
@@ -2123,8 +2262,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-f9cf8c4489e32d49710bcbde19d88feb" class="toggle" checked />
-    <label for="section-f9cf8c4489e32d49710bcbde19d88feb" class="flex justify-between">
-      <a role="button" class="">Multi Agent</a>
+    <label for="section-f9cf8c4489e32d49710bcbde19d88feb" class="flex">
+      <a role="button" class="">
+        Multi Agent</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -2139,8 +2280,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-7eb50204504aa47e2bb008fa842d839e" class="toggle"  />
-    <label for="section-7eb50204504aa47e2bb008fa842d839e" class="flex justify-between">
-      <a role="button" class="">Agent编排</a>
+    <label for="section-7eb50204504aa47e2bb008fa842d839e" class="flex">
+      <a role="button" class="">
+        Agent编排</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -2154,7 +2297,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Multi-Agent/orchestrate/Hermes-Agent/" class="">Hermes Agent</a>
+    <a href="/www6vAIGC/docs/Multi-Agent/orchestrate/Hermes-Agent/" class="">
+      Hermes Agent</a>
   
 
           
@@ -2172,7 +2316,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Multi-Agent/orchestrate/Hermes-Kanban/" class="">Hermes Kanban</a>
+    <a href="/www6vAIGC/docs/Multi-Agent/orchestrate/Hermes-Kanban/" class="">
+      Hermes Kanban</a>
   
 
           
@@ -2196,8 +2341,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-f36497092f145d804086d65929bc2e21" class="toggle"  />
-    <label for="section-f36497092f145d804086d65929bc2e21" class="flex justify-between">
-      <a role="button" class="">Multi-agent</a>
+    <label for="section-f36497092f145d804086d65929bc2e21" class="flex">
+      <a role="button" class="">
+        Multi-agent</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -2211,7 +2358,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Multi-Agent/Multi-agent/MultiAgents/" class="">(原理)Multi-Agents &#43;</a>
+    <a href="/www6vAIGC/docs/Multi-Agent/Multi-agent/MultiAgents/" class="">
+      (原理)Multi-Agents &#43;</a>
   
 
           
@@ -2229,7 +2377,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Multi-Agent/Multi-agent/MultiAgentsFail/" class="">Multi-Agent  Fail &#43;</a>
+    <a href="/www6vAIGC/docs/Multi-Agent/Multi-agent/MultiAgentsFail/" class="">
+      Multi-Agent  Fail &#43;</a>
   
 
           
@@ -2247,7 +2396,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Multi-Agent/Multi-agent/MultiAgentsPractice/" class="">(实战)LangGraph</a>
+    <a href="/www6vAIGC/docs/Multi-Agent/Multi-agent/MultiAgentsPractice/" class="">
+      (实战)LangGraph</a>
   
 
           
@@ -2265,7 +2415,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Multi-Agent/Multi-agent/AgentAutogen/" class="">(原理&amp;实战)AutoGen &#43;</a>
+    <a href="/www6vAIGC/docs/Multi-Agent/Multi-agent/AgentAutogen/" class="">
+      (原理&amp;实战)AutoGen &#43;</a>
   
 
           
@@ -2289,8 +2440,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-9890ff281ccf592cb246d6c8747ab713" class="toggle"  />
-    <label for="section-9890ff281ccf592cb246d6c8747ab713" class="flex justify-between">
-      <a role="button" class="">MoA</a>
+    <label for="section-9890ff281ccf592cb246d6c8747ab713" class="flex">
+      <a role="button" class="">
+        MoA</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -2304,7 +2457,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Multi-Agent/MoA/HiRoute/" class="">HiRoute 智能路由与决策模型实现分析</a>
+    <a href="/www6vAIGC/docs/Multi-Agent/MoA/HiRoute/" class="">
+      HiRoute 智能路由与决策模型实现分析</a>
   
 
           
@@ -2322,7 +2476,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Multi-Agent/MoA/Hermes/" class="">Hermes</a>
+    <a href="/www6vAIGC/docs/Multi-Agent/MoA/Hermes/" class="">
+      Hermes</a>
   
 
           
@@ -2346,8 +2501,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-68da3356eb5814cf26b079259a3868f0" class="toggle"  />
-    <label for="section-68da3356eb5814cf26b079259a3868f0" class="flex justify-between">
-      <a role="button" class="">OpenClaw *</a>
+    <label for="section-68da3356eb5814cf26b079259a3868f0" class="flex">
+      <a role="button" class="">
+        OpenClaw *</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -2361,7 +2518,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Multi-Agent/openclaw/multiagent2/" class="">OpenClaw 多 Agent*</a>
+    <a href="/www6vAIGC/docs/Multi-Agent/openclaw/multiagent2/" class="">
+      OpenClaw 多 Agent*</a>
   
 
           
@@ -2379,7 +2537,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Multi-Agent/openclaw/AgentToAgent/" class="">Agent to Agent</a>
+    <a href="/www6vAIGC/docs/Multi-Agent/openclaw/AgentToAgent/" class="">
+      Agent to Agent</a>
   
 
           
@@ -2397,7 +2556,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Multi-Agent/openclaw/mulitagent1/" class="">Mulitagent1</a>
+    <a href="/www6vAIGC/docs/Multi-Agent/openclaw/mulitagent1/" class="">
+      Mulitagent1</a>
   
 
           
@@ -2421,8 +2581,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-4c93d5ddcb3b0ed713d122abc43f0bc9" class="toggle" checked />
-    <label for="section-4c93d5ddcb3b0ed713d122abc43f0bc9" class="flex justify-between">
-      <a role="button" class="">subagent *</a>
+    <label for="section-4c93d5ddcb3b0ed713d122abc43f0bc9" class="flex">
+      <a role="button" class="">
+        subagent *</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -2436,7 +2598,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Multi-Agent/subagent/Claude-code/" class="active">Claude Code</a>
+    <a href="/www6vAIGC/docs/Multi-Agent/subagent/Claude-code/" class="active">
+      Claude Code</a>
   
 
           
@@ -2454,7 +2617,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Multi-Agent/subagent/subagent/" class="">Subagent</a>
+    <a href="/www6vAIGC/docs/Multi-Agent/subagent/subagent/" class="">
+      Subagent</a>
   
 
           
@@ -2478,8 +2642,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-88a7a1de323948713dc3ef284015e786" class="toggle"  />
-    <label for="section-88a7a1de323948713dc3ef284015e786" class="flex justify-between">
-      <a role="button" class="">Teams *</a>
+    <label for="section-88a7a1de323948713dc3ef284015e786" class="flex">
+      <a role="button" class="">
+        Teams *</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -2493,7 +2659,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Multi-Agent/teams/Claude-code-Teams/" class="">Claude Code Teams</a>
+    <a href="/www6vAIGC/docs/Multi-Agent/teams/Claude-code-Teams/" class="">
+      Claude Code Teams</a>
   
 
           
@@ -2511,7 +2678,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Multi-Agent/teams/Claude-code-TeamsA1/" class="">Claude Code Teams[ A1]</a>
+    <a href="/www6vAIGC/docs/Multi-Agent/teams/Claude-code-TeamsA1/" class="">
+      Claude Code Teams[ A1]</a>
   
 
           
@@ -2540,8 +2708,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-32002b3a68174992b401de86ca7466b5" class="toggle"  />
-    <label for="section-32002b3a68174992b401de86ca7466b5" class="flex justify-between">
-      <a role="button" class="">Tool &amp; Skill</a>
+    <label for="section-32002b3a68174992b401de86ca7466b5" class="flex">
+      <a role="button" class="">
+        Tool &amp; Skill</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -2555,7 +2725,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/ToolSkill/FunctionCall/" class="">(原理|实战) [OpenAI]Function Call</a>
+    <a href="/www6vAIGC/docs/ToolSkill/FunctionCall/" class="">
+      (原理|实战) [OpenAI]Function Call</a>
   
 
           
@@ -2574,8 +2745,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-0f9cd5f0dd3b17e38fd9164403f8733d" class="toggle"  />
-    <label for="section-0f9cd5f0dd3b17e38fd9164403f8733d" class="flex justify-between">
-      <a role="button" class="">Survey &amp; SFT</a>
+    <label for="section-0f9cd5f0dd3b17e38fd9164403f8733d" class="flex">
+      <a role="button" class="">
+        Survey &amp; SFT</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -2589,7 +2762,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/ToolSkill/SurveySFT/AgentTuning/" class="">(实战)Agent Tuning</a>
+    <a href="/www6vAIGC/docs/ToolSkill/SurveySFT/AgentTuning/" class="">
+      (实战)Agent Tuning</a>
   
 
           
@@ -2607,7 +2781,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/ToolSkill/SurveySFT/AgentToolGorilla/" class="">(Work)[SFT]Gorilla</a>
+    <a href="/www6vAIGC/docs/ToolSkill/SurveySFT/AgentToolGorilla/" class="">
+      (Work)[SFT]Gorilla</a>
   
 
           
@@ -2625,7 +2800,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/ToolSkill/SurveySFT/AgentToolformer/" class="">(Work)[SFT]Toolformer</a>
+    <a href="/www6vAIGC/docs/ToolSkill/SurveySFT/AgentToolformer/" class="">
+      (Work)[SFT]Toolformer</a>
   
 
           
@@ -2643,7 +2819,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/ToolSkill/SurveySFT/AgentTool/" class="">(Work)Agent-Tools</a>
+    <a href="/www6vAIGC/docs/ToolSkill/SurveySFT/AgentTool/" class="">
+      (Work)Agent-Tools</a>
   
 
           
@@ -2667,8 +2844,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-80682025fb6883cc3c0dd48368b5f7e2" class="toggle"  />
-    <label for="section-80682025fb6883cc3c0dd48368b5f7e2" class="flex justify-between">
-      <a role="button" class="">Tool 演进</a>
+    <label for="section-80682025fb6883cc3c0dd48368b5f7e2" class="flex">
+      <a role="button" class="">
+        Tool 演进</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -2682,7 +2861,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/ToolSkill/%E6%BC%94%E8%BF%9B/fc&#43;mcp&#43;cli/" class="">Functioncall-&gt;MCP-&gt;cli &#43;</a>
+    <a href="/www6vAIGC/docs/ToolSkill/%E6%BC%94%E8%BF%9B/fc&#43;mcp&#43;cli/" class="">
+      Functioncall-&gt;MCP-&gt;cli &#43;</a>
   
 
           
@@ -2706,8 +2886,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-906763a3f2cf8396c71a61e320169919" class="toggle"  />
-    <label for="section-906763a3f2cf8396c71a61e320169919" class="flex justify-between">
-      <a role="button" class="">tools</a>
+    <label for="section-906763a3f2cf8396c71a61e320169919" class="flex">
+      <a role="button" class="">
+        tools</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -2721,7 +2903,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/ToolSkill/Tools/claude-searchTool/" class="">Claude toolsearch</a>
+    <a href="/www6vAIGC/docs/ToolSkill/Tools/claude-searchTool/" class="">
+      Claude toolsearch</a>
   
 
           
@@ -2745,8 +2928,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-92f9fae5d8ab88847e6e20bd4d125306" class="toggle"  />
-    <label for="section-92f9fae5d8ab88847e6e20bd4d125306" class="flex justify-between">
-      <a role="button" class="">MCP *</a>
+    <label for="section-92f9fae5d8ab88847e6e20bd4d125306" class="flex">
+      <a role="button" class="">
+        MCP *</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -2760,7 +2945,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/ToolSkill/MCP/MCPSurvey/" class="">(综述)MCP &#43;</a>
+    <a href="/www6vAIGC/docs/ToolSkill/MCP/MCPSurvey/" class="">
+      (综述)MCP &#43;</a>
   
 
           
@@ -2778,7 +2964,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/ToolSkill/MCP/MCP/" class="">(原理|实战)MCP &#43;</a>
+    <a href="/www6vAIGC/docs/ToolSkill/MCP/MCP/" class="">
+      (原理|实战)MCP &#43;</a>
   
 
           
@@ -2796,7 +2983,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/ToolSkill/MCP/MCPArch/" class="">(原理)MCP 架构</a>
+    <a href="/www6vAIGC/docs/ToolSkill/MCP/MCPArch/" class="">
+      (原理)MCP 架构</a>
   
 
           
@@ -2814,7 +3002,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/ToolSkill/MCP/MCPManyTools/" class="">(原理|实现)MCP 大量工具调用 &#43;</a>
+    <a href="/www6vAIGC/docs/ToolSkill/MCP/MCPManyTools/" class="">
+      (原理|实现)MCP 大量工具调用 &#43;</a>
   
 
           
@@ -2838,8 +3027,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-f8dbbffe9c6bc3d5d07d0a50c35945ea" class="toggle"  />
-    <label for="section-f8dbbffe9c6bc3d5d07d0a50c35945ea" class="flex justify-between">
-      <a role="button" class="">integrate *</a>
+    <label for="section-f8dbbffe9c6bc3d5d07d0a50c35945ea" class="flex">
+      <a role="button" class="">
+        integrate *</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -2853,7 +3044,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/ToolSkill/integrate/hermes/Agent-Harness-%E5%A6%82%E4%BD%95%E4%B8%8E%E4%BC%81%E4%B8%9A%E5%86%85%E9%83%A8%E7%B3%BB%E7%BB%9F%E9%9B%86%E6%88%90/" class="">Agent Harness 如何与企业内部系统集成</a>
+    <a href="/www6vAIGC/docs/ToolSkill/integrate/hermes/Agent-Harness-%E5%A6%82%E4%BD%95%E4%B8%8E%E4%BC%81%E4%B8%9A%E5%86%85%E9%83%A8%E7%B3%BB%E7%BB%9F%E9%9B%86%E6%88%90/" class="">
+      Agent Harness 如何与企业内部系统集成</a>
   
 
         </li>
@@ -2872,8 +3064,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-10c047fd3087cf2b29cccd85fa867912" class="toggle"  />
-    <label for="section-10c047fd3087cf2b29cccd85fa867912" class="flex justify-between">
-      <a role="button" class="">skill *</a>
+    <label for="section-10c047fd3087cf2b29cccd85fa867912" class="flex">
+      <a role="button" class="">
+        skill *</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -2887,7 +3081,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/ToolSkill/skill/skill/" class="">编写高质量Skill的六大失效模式</a>
+    <a href="/www6vAIGC/docs/ToolSkill/skill/skill/" class="">
+      编写高质量Skill的六大失效模式</a>
   
 
           
@@ -2905,7 +3100,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/ToolSkill/skill/openclaw/" class="">Openclaw</a>
+    <a href="/www6vAIGC/docs/ToolSkill/skill/openclaw/" class="">
+      Openclaw</a>
   
 
           
@@ -2923,7 +3119,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/ToolSkill/skill/openclaw1/" class="">Openclaw1</a>
+    <a href="/www6vAIGC/docs/ToolSkill/skill/openclaw1/" class="">
+      Openclaw1</a>
   
 
           
@@ -2941,7 +3138,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/ToolSkill/skill/skill-route---hermes/Skill%E8%B7%AF%E7%94%B1%E4%B8%8E%E5%91%BD%E4%B8%AD%E7%8E%87%E4%BC%98%E5%8C%96%E6%8C%87%E5%8D%97/" class="">Skill路由与命中率优化指南</a>
+    <a href="/www6vAIGC/docs/ToolSkill/skill/skill-route---hermes/Skill%E8%B7%AF%E7%94%B1%E4%B8%8E%E5%91%BD%E4%B8%AD%E7%8E%87%E4%BC%98%E5%8C%96%E6%8C%87%E5%8D%97/" class="">
+      Skill路由与命中率优化指南</a>
   
 
         </li>
@@ -2954,7 +3152,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/ToolSkill/skill/skill-route---openclaw/agent-skill-routing/" class="">Agent Skill Routing</a>
+    <a href="/www6vAIGC/docs/ToolSkill/skill/skill-route---openclaw/agent-skill-routing/" class="">
+      Agent Skill Routing</a>
   
 
         </li>
@@ -2978,8 +3177,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-8f63915fcb39ad7378f7bc5015f45f65" class="toggle"  />
-    <label for="section-8f63915fcb39ad7378f7bc5015f45f65" class="flex justify-between">
-      <a role="button" class="">Agent Eval</a>
+    <label for="section-8f63915fcb39ad7378f7bc5015f45f65" class="flex">
+      <a role="button" class="">
+        Agent Eval</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -2993,7 +3194,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Eval/ali/" class="">Agent可观测与评估[阿里]</a>
+    <a href="/www6vAIGC/docs/Agent-Eval/ali/" class="">
+      Agent可观测与评估[阿里]</a>
   
 
           
@@ -3012,8 +3214,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-0a5017138a741bd2ff8cc1a0205cc6f8" class="toggle"  />
-    <label for="section-0a5017138a741bd2ff8cc1a0205cc6f8" class="flex justify-between">
-      <a role="button" class="">Demystifying Evals for AI Agents</a>
+    <label for="section-0a5017138a741bd2ff8cc1a0205cc6f8" class="flex">
+      <a role="button" class="">
+        Demystifying Evals for AI Agents</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -3027,7 +3231,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Eval/Anthropic/Demystifying-Evals-for-AI-Agents/" class="">Demystifying Evals for Ai Agents</a>
+    <a href="/www6vAIGC/docs/Agent-Eval/Anthropic/Demystifying-Evals-for-AI-Agents/" class="">
+      Demystifying Evals for Ai Agents</a>
   
 
           
@@ -3045,7 +3250,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Eval/Anthropic/Demystifying-Evals-for-AI-Agents-%E6%80%BB%E7%BB%93/demystifying-evals-for-ai-agents/" class="">Demystifying Evals for Ai Agents</a>
+    <a href="/www6vAIGC/docs/Agent-Eval/Anthropic/Demystifying-Evals-for-AI-Agents-%E6%80%BB%E7%BB%93/demystifying-evals-for-ai-agents/" class="">
+      Demystifying Evals for Ai Agents</a>
   
 
         </li>
@@ -3064,8 +3270,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-49f0fbb80de2204af0168c6a7eb69701" class="toggle"  />
-    <label for="section-49f0fbb80de2204af0168c6a7eb69701" class="flex justify-between">
-      <a role="button" class="">Langfuse</a>
+    <label for="section-49f0fbb80de2204af0168c6a7eb69701" class="flex">
+      <a role="button" class="">
+        Langfuse</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -3079,7 +3287,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Eval/Langfuse/langfuse/" class="">langfuse</a>
+    <a href="/www6vAIGC/docs/Agent-Eval/Langfuse/langfuse/" class="">
+      langfuse</a>
   
 
           
@@ -3103,8 +3312,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-159965614aff9bed370d992d243d0f28" class="toggle"  />
-    <label for="section-159965614aff9bed370d992d243d0f28" class="flex justify-between">
-      <a role="button" class="">Ragas</a>
+    <label for="section-159965614aff9bed370d992d243d0f28" class="flex">
+      <a role="button" class="">
+        Ragas</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -3118,7 +3329,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Eval/ragas/Ragas/" class="">ragas</a>
+    <a href="/www6vAIGC/docs/Agent-Eval/ragas/Ragas/" class="">
+      ragas</a>
   
 
           
@@ -3142,8 +3354,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-a0cd4418d29de5847b2f6ad7a37fb5fa" class="toggle"  />
-    <label for="section-a0cd4418d29de5847b2f6ad7a37fb5fa" class="flex justify-between">
-      <a role="button" class="">LLM-as-Judge</a>
+    <label for="section-a0cd4418d29de5847b2f6ad7a37fb5fa" class="flex">
+      <a role="button" class="">
+        LLM-as-Judge</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -3157,7 +3371,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Eval/LLL-as-judge/LLL-as-judge---hermes/" class="">Lll as Judge Hermes</a>
+    <a href="/www6vAIGC/docs/Agent-Eval/LLL-as-judge/LLL-as-judge---hermes/" class="">
+      Lll as Judge Hermes</a>
   
 
           
@@ -3175,7 +3390,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Eval/LLL-as-judge/llm-as-judge---openclaw/" class="">Llm as Judge Openclaw</a>
+    <a href="/www6vAIGC/docs/Agent-Eval/LLL-as-judge/llm-as-judge---openclaw/" class="">
+      Llm as Judge Openclaw</a>
   
 
           
@@ -3188,7 +3404,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Eval/LLL-as-judge/llm-as-judge---openclaw/figures/fig1-judge-flow/" class="">Fig1 Judge Flow</a>
+    <a href="/www6vAIGC/docs/Agent-Eval/LLL-as-judge/llm-as-judge---openclaw/figures/fig1-judge-flow/" class="">
+      Fig1 Judge Flow</a>
   
 
         </li>
@@ -3201,7 +3418,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Eval/LLL-as-judge/llm-as-judge---openclaw/figures/fig2-paradigms/" class="">Fig2 Paradigms</a>
+    <a href="/www6vAIGC/docs/Agent-Eval/LLL-as-judge/llm-as-judge---openclaw/figures/fig2-paradigms/" class="">
+      Fig2 Paradigms</a>
   
 
         </li>
@@ -3214,7 +3432,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Eval/LLL-as-judge/llm-as-judge---openclaw/figures/fig3-bias-table/" class="">Fig3 Bias Table</a>
+    <a href="/www6vAIGC/docs/Agent-Eval/LLL-as-judge/llm-as-judge---openclaw/figures/fig3-bias-table/" class="">
+      Fig3 Bias Table</a>
   
 
         </li>
@@ -3227,7 +3446,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Eval/LLL-as-judge/llm-as-judge---openclaw/figures/fig4-cases-table/" class="">Fig4 Cases Table</a>
+    <a href="/www6vAIGC/docs/Agent-Eval/LLL-as-judge/llm-as-judge---openclaw/figures/fig4-cases-table/" class="">
+      Fig4 Cases Table</a>
   
 
         </li>
@@ -3240,7 +3460,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Eval/LLL-as-judge/llm-as-judge---openclaw/figures/fig5-ensemble-arch/" class="">Fig5 Ensemble Arch</a>
+    <a href="/www6vAIGC/docs/Agent-Eval/LLL-as-judge/llm-as-judge---openclaw/figures/fig5-ensemble-arch/" class="">
+      Fig5 Ensemble Arch</a>
   
 
         </li>
@@ -3253,7 +3474,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Eval/LLL-as-judge/llm-as-judge---openclaw/figures/fig6-human-calibration/" class="">Fig6 Human Calibration</a>
+    <a href="/www6vAIGC/docs/Agent-Eval/LLL-as-judge/llm-as-judge---openclaw/figures/fig6-human-calibration/" class="">
+      Fig6 Human Calibration</a>
   
 
         </li>
@@ -3266,7 +3488,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Agent-Eval/LLL-as-judge/llm-as-judge---openclaw/figures/fig8-specialized-judge/" class="">Fig8 Specialized Judge</a>
+    <a href="/www6vAIGC/docs/Agent-Eval/LLL-as-judge/llm-as-judge---openclaw/figures/fig8-specialized-judge/" class="">
+      Fig8 Specialized Judge</a>
   
 
         </li>
@@ -3295,8 +3518,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-86cf0c8c6cbc16a0ffd6e45b26caaf58" class="toggle"  />
-    <label for="section-86cf0c8c6cbc16a0ffd6e45b26caaf58" class="flex justify-between">
-      <a role="button" class="">Harness engineering</a>
+    <label for="section-86cf0c8c6cbc16a0ffd6e45b26caaf58" class="flex">
+      <a role="button" class="">
+        Harness engineering</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -3311,8 +3536,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-104617d101dbf375f60fa698eeb5966a" class="toggle"  />
-    <label for="section-104617d101dbf375f60fa698eeb5966a" class="flex justify-between">
-      <a role="button" class="">Compress *</a>
+    <label for="section-104617d101dbf375f60fa698eeb5966a" class="flex">
+      <a role="button" class="">
+        Compress *</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -3326,7 +3553,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/1-compress/claude-code/" class="">Claude /compact[A1] *</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/1-compress/claude-code/" class="">
+      Claude /compact[A1] *</a>
   
 
           
@@ -3344,7 +3572,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/1-compress/claude-compress/" class="">Claude Code - Compact summary</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/1-compress/claude-compress/" class="">
+      Claude Code - Compact summary</a>
   
 
           
@@ -3362,7 +3591,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/1-compress/claude-code1/" class="">Claude 上下文压缩[A1]*</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/1-compress/claude-code1/" class="">
+      Claude 上下文压缩[A1]*</a>
   
 
           
@@ -3380,7 +3610,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/1-compress/codex/" class="">CodeX 上下文</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/1-compress/codex/" class="">
+      CodeX 上下文</a>
   
 
           
@@ -3398,7 +3629,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/1-compress/claude-code2/" class="">Claude Code2</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/1-compress/claude-code2/" class="">
+      Claude Code2</a>
   
 
           
@@ -3416,7 +3648,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/1-compress/claude-code3/" class="">Claude Code3</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/1-compress/claude-code3/" class="">
+      Claude Code3</a>
   
 
           
@@ -3440,8 +3673,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-f957c352b7370ac61b04758ecb52fade" class="toggle"  />
-    <label for="section-f957c352b7370ac61b04758ecb52fade" class="flex justify-between">
-      <a role="button" class="">可靠性 *</a>
+    <label for="section-f957c352b7370ac61b04758ecb52fade" class="flex">
+      <a role="button" class="">
+        可靠性 *</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -3455,7 +3690,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/2-reliable/codex/" class="">Codex 可靠性</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/2-reliable/codex/" class="">
+      Codex 可靠性</a>
   
 
           
@@ -3473,7 +3709,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/2-reliable/codexA1/" class="">Codex 可靠性[A1]</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/2-reliable/codexA1/" class="">
+      Codex 可靠性[A1]</a>
   
 
           
@@ -3491,7 +3728,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/2-reliable/dsh/" class="">Deepseek harness 可靠性</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/2-reliable/dsh/" class="">
+      Deepseek harness 可靠性</a>
   
 
           
@@ -3509,7 +3747,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/2-reliable/pi-durable/" class="">Pi Durable</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/2-reliable/pi-durable/" class="">
+      Pi Durable</a>
   
 
           
@@ -3527,7 +3766,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/2-reliable/pi-resume/" class="">Pi Resume</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/2-reliable/pi-resume/" class="">
+      Pi Resume</a>
   
 
           
@@ -3551,8 +3791,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-b7c7bdf9b3f3644f9c9dc2b67a505177" class="toggle"  />
-    <label for="section-b7c7bdf9b3f3644f9c9dc2b67a505177" class="flex justify-between">
-      <a role="button" class="">Harness</a>
+    <label for="section-b7c7bdf9b3f3644f9c9dc2b67a505177" class="flex">
+      <a role="button" class="">
+        Harness</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -3566,7 +3808,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/10-harness-enginering/harness-%E8%8C%83%E5%BC%8F/" class="">Harness 范式[A1]</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/10-harness-enginering/harness-%E8%8C%83%E5%BC%8F/" class="">
+      Harness 范式[A1]</a>
   
 
           
@@ -3584,7 +3827,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/10-harness-enginering/harness/" class="">Harness</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/10-harness-enginering/harness/" class="">
+      Harness</a>
   
 
           
@@ -3608,8 +3852,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-a0f0941605053d7b5666363df4970351" class="toggle"  />
-    <label for="section-a0f0941605053d7b5666363df4970351" class="flex justify-between">
-      <a role="button" class="">OpenClaw</a>
+    <label for="section-a0f0941605053d7b5666363df4970351" class="flex">
+      <a role="button" class="">
+        OpenClaw</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -3623,7 +3869,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/OpenClaw/ArchA1/" class="">OpenClaw 架构[A1]</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/OpenClaw/ArchA1/" class="">
+      OpenClaw 架构[A1]</a>
   
 
           
@@ -3641,7 +3888,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/OpenClaw/core/" class="">OpenClaw 核心特性 *</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/OpenClaw/core/" class="">
+      OpenClaw 核心特性 *</a>
   
 
           
@@ -3659,7 +3907,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/OpenClaw/state/" class="">State</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/OpenClaw/state/" class="">
+      State</a>
   
 
           
@@ -3677,7 +3926,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/OpenClaw/tools/" class="">Tools</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/OpenClaw/tools/" class="">
+      Tools</a>
   
 
           
@@ -3695,7 +3945,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/OpenClaw/security/" class="">Security</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/OpenClaw/security/" class="">
+      Security</a>
   
 
           
@@ -3713,7 +3964,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/OpenClaw/%E7%94%9F%E6%80%811/" class="">OpenClaw 生态1 [A1]</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/OpenClaw/%E7%94%9F%E6%80%811/" class="">
+      OpenClaw 生态1 [A1]</a>
   
 
           
@@ -3731,7 +3983,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/OpenClaw/%E7%94%9F%E6%80%812/" class="">OpenClaw 生态2 [A1]</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/OpenClaw/%E7%94%9F%E6%80%812/" class="">
+      OpenClaw 生态2 [A1]</a>
   
 
           
@@ -3755,8 +4008,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-7185e230a37938c1265b025f647037ad" class="toggle"  />
-    <label for="section-7185e230a37938c1265b025f647037ad" class="flex justify-between">
-      <a role="button" class="">Hermes Agent</a>
+    <label for="section-7185e230a37938c1265b025f647037ad" class="flex">
+      <a role="button" class="">
+        Hermes Agent</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -3770,7 +4025,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/Hermes-Agent/apiwebhook/" class="">Api&amp;webhook</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/Hermes-Agent/apiwebhook/" class="">
+      Api&amp;webhook</a>
   
 
           
@@ -3788,7 +4044,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/Hermes-Agent/arcitctureA1/" class="">Arcitcture[ A1]</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/Hermes-Agent/arcitctureA1/" class="">
+      Arcitcture[ A1]</a>
   
 
           
@@ -3806,7 +4063,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/Hermes-Agent/interrupt/" class="">Interrupt</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/Hermes-Agent/interrupt/" class="">
+      Interrupt</a>
   
 
           
@@ -3824,7 +4082,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/Hermes-Agent/skill-envolve/" class="">Skill Envolve</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/Hermes-Agent/skill-envolve/" class="">
+      Skill Envolve</a>
   
 
           
@@ -3848,8 +4107,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-9d52e8079db1067f4a0c448c7b68b11b" class="toggle"  />
-    <label for="section-9d52e8079db1067f4a0c448c7b68b11b" class="flex justify-between">
-      <a role="button" class="">Claude Code</a>
+    <label for="section-9d52e8079db1067f4a0c448c7b68b11b" class="flex">
+      <a role="button" class="">
+        Claude Code</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -3863,7 +4124,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/Claude-Code/session-mgr/" class="">Claude Code 会话效率指南</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/Claude-Code/session-mgr/" class="">
+      Claude Code 会话效率指南</a>
   
 
           
@@ -3881,7 +4143,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/Claude-Code/steer/" class="">Claude Code 指南</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/Claude-Code/steer/" class="">
+      Claude Code 指南</a>
   
 
           
@@ -3899,7 +4162,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/Claude-Code/arch/" class="">Claude Code 架构</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/Claude-Code/arch/" class="">
+      Claude Code 架构</a>
   
 
           
@@ -3917,7 +4181,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/Claude-Code/arch1A1/" class="">Cloud Code 架构[A1]</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/Claude-Code/arch1A1/" class="">
+      Cloud Code 架构[A1]</a>
   
 
           
@@ -3935,7 +4200,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/Claude-Code/permission/" class="">Permission[A1]</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/Claude-Code/permission/" class="">
+      Permission[A1]</a>
   
 
           
@@ -3953,7 +4219,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/Claude-Code/source-code/" class="">claude code 源码 [A1]</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/Claude-Code/source-code/" class="">
+      claude code 源码 [A1]</a>
   
 
           
@@ -3971,7 +4238,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/Claude-Code/Learn-Claude-Code/" class="">Learn Cloud Code [A1]</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/Claude-Code/Learn-Claude-Code/" class="">
+      Learn Cloud Code [A1]</a>
   
 
           
@@ -3995,8 +4263,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-484bcac8c98a52dc9d58366512e4159a" class="toggle"  />
-    <label for="section-484bcac8c98a52dc9d58366512e4159a" class="flex justify-between">
-      <a role="button" class="">Codex</a>
+    <label for="section-484bcac8c98a52dc9d58366512e4159a" class="flex">
+      <a role="button" class="">
+        Codex</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -4010,7 +4280,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/codex/arch/" class="">Arch</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/codex/arch/" class="">
+      Arch</a>
   
 
           
@@ -4028,7 +4299,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/codex/integrate/" class="">Integrate</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/codex/integrate/" class="">
+      Integrate</a>
   
 
           
@@ -4046,7 +4318,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/codex/toolsmcp/" class="">Tools&amp;mcp</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/codex/toolsmcp/" class="">
+      Tools&amp;mcp</a>
   
 
           
@@ -4070,8 +4343,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-541474ef745fdbd82313183b62fe5290" class="toggle"  />
-    <label for="section-541474ef745fdbd82313183b62fe5290" class="flex justify-between">
-      <a role="button" class="">Personal Agent</a>
+    <label for="section-541474ef745fdbd82313183b62fe5290" class="flex">
+      <a role="button" class="">
+        Personal Agent</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -4085,7 +4360,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/personal-agent/nano-muse/" class="">nanoMuse</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/personal-agent/nano-muse/" class="">
+      nanoMuse</a>
   
 
           
@@ -4103,7 +4379,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/personal-agent/super-agent/" class="">Super-agent [A1]</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/personal-agent/super-agent/" class="">
+      Super-agent [A1]</a>
   
 
           
@@ -4127,8 +4404,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-bb4ccb54455a606ed07ce1fdab4ac532" class="toggle"  />
-    <label for="section-bb4ccb54455a606ed07ce1fdab4ac532" class="flex justify-between">
-      <a role="button" class="">Pi Agent</a>
+    <label for="section-bb4ccb54455a606ed07ce1fdab4ac532" class="flex">
+      <a role="button" class="">
+        Pi Agent</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -4142,7 +4421,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/pi-agent/Pi-Agent/" class="">Pi Agent</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/pi-agent/Pi-Agent/" class="">
+      Pi Agent</a>
   
 
           
@@ -4160,7 +4440,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/pi-agent/Pi-Agent1/pi-coding-agent-article/" class="">Pi Coding Agent Article</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/pi-agent/Pi-Agent1/pi-coding-agent-article/" class="">
+      Pi Coding Agent Article</a>
   
 
         </li>
@@ -4173,7 +4454,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/pi-agent/Pi-Agent2/pi-coding-agent-article/" class="">Pi Coding Agent Article</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/pi-agent/Pi-Agent2/pi-coding-agent-article/" class="">
+      Pi Coding Agent Article</a>
   
 
         </li>
@@ -4186,7 +4468,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/pi-agent/Tau-Agent/" class="">Tau Agent</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/pi-agent/Tau-Agent/" class="">
+      Tau Agent</a>
   
 
           
@@ -4210,8 +4493,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-27894a1d29427c9d52d1df6110020b8e" class="toggle"  />
-    <label for="section-27894a1d29427c9d52d1df6110020b8e" class="flex justify-between">
-      <a role="button" class="">实战</a>
+    <label for="section-27894a1d29427c9d52d1df6110020b8e" class="flex">
+      <a role="button" class="">
+        实战</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -4225,7 +4510,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/Practice/Agent-%E5%AE%9E%E6%88%98%E7%BB%8F%E9%AA%8C/" class="">Agent实战经验 kimi [A1]</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/Practice/Agent-%E5%AE%9E%E6%88%98%E7%BB%8F%E9%AA%8C/" class="">
+      Agent实战经验 kimi [A1]</a>
   
 
           
@@ -4249,8 +4535,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-8488d215ee4dde3fcb569ebf074c8d99" class="toggle"  />
-    <label for="section-8488d215ee4dde3fcb569ebf074c8d99" class="flex justify-between">
-      <a role="button" class="">JEV</a>
+    <label for="section-8488d215ee4dde3fcb569ebf074c8d99" class="flex">
+      <a role="button" class="">
+        JEV</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -4264,7 +4552,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/100-JEV/hermes/Jev%E5%8E%9F%E7%90%86%E4%B8%8E%E5%BA%94%E7%94%A8/" class="">Jev原理与应用</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/100-JEV/hermes/Jev%E5%8E%9F%E7%90%86%E4%B8%8E%E5%BA%94%E7%94%A8/" class="">
+      Jev原理与应用</a>
   
 
         </li>
@@ -4277,7 +4566,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/100-JEV/JEV/" class="">JEV</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/100-JEV/JEV/" class="">
+      JEV</a>
   
 
           
@@ -4300,7 +4590,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Harness-engineering/deepseek-harness/" class="">Deepseek Harness</a>
+    <a href="/www6vAIGC/docs/Harness-engineering/deepseek-harness/" class="">
+      Deepseek Harness</a>
   
 
           
@@ -4324,8 +4615,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-1f82435e89939f7232e02729b008213e" class="toggle"  />
-    <label for="section-1f82435e89939f7232e02729b008213e" class="flex justify-between">
-      <a role="button" class="">Loops engineering</a>
+    <label for="section-1f82435e89939f7232e02729b008213e" class="flex">
+      <a role="button" class="">
+        Loops engineering</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -4340,8 +4633,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-bf010a926485186e47c6ea2d2776a45f" class="toggle"  />
-    <label for="section-bf010a926485186e47c6ea2d2776a45f" class="flex justify-between">
-      <a role="button" class="">goal</a>
+    <label for="section-bf010a926485186e47c6ea2d2776a45f" class="flex">
+      <a role="button" class="">
+        goal</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -4355,7 +4650,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Loops-engineering/goal/codex-goal/" class="">Codex Goal</a>
+    <a href="/www6vAIGC/docs/Loops-engineering/goal/codex-goal/" class="">
+      Codex Goal</a>
   
 
           
@@ -4373,7 +4669,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Loops-engineering/goal/hermes-agent-goal/" class="">Hermes Agent Goal</a>
+    <a href="/www6vAIGC/docs/Loops-engineering/goal/hermes-agent-goal/" class="">
+      Hermes Agent Goal</a>
   
 
           
@@ -4397,8 +4694,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-013b791baed028e00c3cd685450d1255" class="toggle"  />
-    <label for="section-013b791baed028e00c3cd685450d1255" class="flex justify-between">
-      <a role="button" class="">loop engineering</a>
+    <label for="section-013b791baed028e00c3cd685450d1255" class="flex">
+      <a role="button" class="">
+        loop engineering</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -4412,7 +4711,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Loops-engineering/loop-engineering/loops/" class="">loops engineering[A1]</a>
+    <a href="/www6vAIGC/docs/Loops-engineering/loop-engineering/loops/" class="">
+      loops engineering[A1]</a>
   
 
           
@@ -4430,7 +4730,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Loops-engineering/loop-engineering/loop-engineering1/" class="">Loop Engineering1</a>
+    <a href="/www6vAIGC/docs/Loops-engineering/loop-engineering/loop-engineering1/" class="">
+      Loop Engineering1</a>
   
 
           
@@ -4454,8 +4755,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-b284ec03b7c672cfde434851c4ea7377" class="toggle"  />
-    <label for="section-b284ec03b7c672cfde434851c4ea7377" class="flex justify-between">
-      <a role="button" class="">长程任务</a>
+    <label for="section-b284ec03b7c672cfde434851c4ea7377" class="flex">
+      <a role="button" class="">
+        长程任务</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -4469,7 +4772,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Loops-engineering/long-process/Claude-code/claude-code-long-running-stability/" class="">Claude Code 长程任务稳定性</a>
+    <a href="/www6vAIGC/docs/Loops-engineering/long-process/Claude-code/claude-code-long-running-stability/" class="">
+      Claude Code 长程任务稳定性</a>
   
 
         </li>
@@ -4482,7 +4786,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Loops-engineering/long-process/long-running-tasks/" class="">Long Running Tasks</a>
+    <a href="/www6vAIGC/docs/Loops-engineering/long-process/long-running-tasks/" class="">
+      Long Running Tasks</a>
   
 
           
@@ -4500,7 +4805,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Loops-engineering/long-process/openclaw/openclaw-long-task-stability/" class="">Openclaw Long Task Stability</a>
+    <a href="/www6vAIGC/docs/Loops-engineering/long-process/openclaw/openclaw-long-task-stability/" class="">
+      Openclaw Long Task Stability</a>
   
 
         </li>
@@ -4524,8 +4830,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-4211c6654bc32161daa2abe28c73b06e" class="toggle"  />
-    <label for="section-4211c6654bc32161daa2abe28c73b06e" class="flex justify-between">
-      <a role="button" class="">Meta Harness</a>
+    <label for="section-4211c6654bc32161daa2abe28c73b06e" class="flex">
+      <a role="button" class="">
+        Meta Harness</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -4540,8 +4848,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-c81a15018d7ae452140c88ff216be77d" class="toggle"  />
-    <label for="section-c81a15018d7ae452140c88ff216be77d" class="flex justify-between">
-      <a role="button" class="">Managed Agent</a>
+    <label for="section-c81a15018d7ae452140c88ff216be77d" class="flex">
+      <a role="button" class="">
+        Managed Agent</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -4555,7 +4865,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/meta-harness/managed-agent/%E4%BC%98%E5%8C%96/" class="">Claude Platform 优化</a>
+    <a href="/www6vAIGC/docs/meta-harness/managed-agent/%E4%BC%98%E5%8C%96/" class="">
+      Claude Platform 优化</a>
   
 
           
@@ -4573,7 +4884,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/meta-harness/managed-agent/managed-agent/" class="">managed agent[claude]</a>
+    <a href="/www6vAIGC/docs/meta-harness/managed-agent/managed-agent/" class="">
+      managed agent[claude]</a>
   
 
           
@@ -4591,7 +4903,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/meta-harness/managed-agent/managed-agent2/" class="">managed agent[claude]</a>
+    <a href="/www6vAIGC/docs/meta-harness/managed-agent/managed-agent2/" class="">
+      managed agent[claude]</a>
   
 
           
@@ -4609,7 +4922,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/meta-harness/managed-agent/managed-agent3/" class="">managed agent[claude]</a>
+    <a href="/www6vAIGC/docs/meta-harness/managed-agent/managed-agent3/" class="">
+      managed agent[claude]</a>
   
 
           
@@ -4627,7 +4941,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/meta-harness/managed-agent/%E8%84%91%E5%92%8C%E6%89%8B%E7%9A%84%E8%A7%A3%E8%80%A6/%E8%A7%A3%E8%AF%BB/" class="">脑和手的解耦</a>
+    <a href="/www6vAIGC/docs/meta-harness/managed-agent/%E8%84%91%E5%92%8C%E6%89%8B%E7%9A%84%E8%A7%A3%E8%80%A6/%E8%A7%A3%E8%AF%BB/" class="">
+      脑和手的解耦</a>
   
 
           
@@ -4645,7 +4960,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/meta-harness/managed-agent/%E8%84%91%E5%92%8C%E6%89%8B%E7%9A%84%E8%A7%A3%E8%80%A6/%E5%8E%9F%E6%96%87/" class="">原文</a>
+    <a href="/www6vAIGC/docs/meta-harness/managed-agent/%E8%84%91%E5%92%8C%E6%89%8B%E7%9A%84%E8%A7%A3%E8%80%A6/%E5%8E%9F%E6%96%87/" class="">
+      原文</a>
   
 
           
@@ -4669,8 +4985,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-bcd77cd26b1ec4b90b39b88dbd1a3464" class="toggle"  />
-    <label for="section-bcd77cd26b1ec4b90b39b88dbd1a3464" class="flex justify-between">
-      <a role="button" class="">Omnigent</a>
+    <label for="section-bcd77cd26b1ec4b90b39b88dbd1a3464" class="flex">
+      <a role="button" class="">
+        Omnigent</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -4684,7 +5002,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/meta-harness/Omnigent/omnigent/" class="">omnigent</a>
+    <a href="/www6vAIGC/docs/meta-harness/Omnigent/omnigent/" class="">
+      omnigent</a>
   
 
           
@@ -4713,8 +5032,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-920c2fa3546aca5261a01784a53ddff3" class="toggle"  />
-    <label for="section-920c2fa3546aca5261a01784a53ddff3" class="flex justify-between">
-      <a role="button" class="">Context Engineering</a>
+    <label for="section-920c2fa3546aca5261a01784a53ddff3" class="flex">
+      <a role="button" class="">
+        Context Engineering</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -4728,7 +5049,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Context-Engineering/context-engineering1/" class="">context engineering</a>
+    <a href="/www6vAIGC/docs/Context-Engineering/context-engineering1/" class="">
+      context engineering</a>
   
 
           
@@ -4746,7 +5068,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Context-Engineering/context-engineering2/" class="">context engineering</a>
+    <a href="/www6vAIGC/docs/Context-Engineering/context-engineering2/" class="">
+      context engineering</a>
   
 
           
@@ -4764,7 +5087,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Context-Engineering/context-engineering/" class="">context engineering[Manus]</a>
+    <a href="/www6vAIGC/docs/Context-Engineering/context-engineering/" class="">
+      context engineering[Manus]</a>
   
 
           
@@ -4783,8 +5107,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-0563b2fd6005bd3ffd431bec1f81b423" class="toggle"  />
-    <label for="section-0563b2fd6005bd3ffd431bec1f81b423" class="flex justify-between">
-      <a role="button" class="">Plan mode</a>
+    <label for="section-0563b2fd6005bd3ffd431bec1f81b423" class="flex">
+      <a role="button" class="">
+        Plan mode</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -4798,7 +5124,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Context-Engineering/plan-mode/claude/" class="">Claude</a>
+    <a href="/www6vAIGC/docs/Context-Engineering/plan-mode/claude/" class="">
+      Claude</a>
   
 
           
@@ -4816,7 +5143,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Context-Engineering/plan-mode/claue1/" class="">Claue1</a>
+    <a href="/www6vAIGC/docs/Context-Engineering/plan-mode/claue1/" class="">
+      Claue1</a>
   
 
           
@@ -4840,8 +5168,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-ceda1f30ce03531a336a1f1ebb026a63" class="toggle"  />
-    <label for="section-ceda1f30ce03531a336a1f1ebb026a63" class="flex justify-between">
-      <a role="button" class="">Prompting caching *</a>
+    <label for="section-ceda1f30ce03531a336a1f1ebb026a63" class="flex">
+      <a role="button" class="">
+        Prompting caching *</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -4855,7 +5185,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Context-Engineering/prompt-caching/Prompting-caching/" class="">Claude Prompt Cache [A1]</a>
+    <a href="/www6vAIGC/docs/Context-Engineering/prompt-caching/Prompting-caching/" class="">
+      Claude Prompt Cache [A1]</a>
   
 
           
@@ -4884,8 +5215,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-097abb2131971a92a13c1e53f850eb30" class="toggle"  />
-    <label for="section-097abb2131971a92a13c1e53f850eb30" class="flex justify-between">
-      <a role="button" class="">Prompt Engineering</a>
+    <label for="section-097abb2131971a92a13c1e53f850eb30" class="flex">
+      <a role="button" class="">
+        Prompt Engineering</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -4899,7 +5232,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Prompt-Engineering/Prompting101/" class="">(原理) [Google]Prompting guide 101 *</a>
+    <a href="/www6vAIGC/docs/Prompt-Engineering/Prompting101/" class="">
+      (原理) [Google]Prompting guide 101 *</a>
   
 
           
@@ -4917,7 +5251,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Prompt-Engineering/PromptEngineering/" class="">(原理)Prompt Engineering</a>
+    <a href="/www6vAIGC/docs/Prompt-Engineering/PromptEngineering/" class="">
+      (原理)Prompt Engineering</a>
   
 
           
@@ -4935,7 +5270,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Prompt-Engineering/PromptingClaude/" class="">(Anthropic)[Claude]Prompting Engineering  *</a>
+    <a href="/www6vAIGC/docs/Prompt-Engineering/PromptingClaude/" class="">
+      (Anthropic)[Claude]Prompting Engineering  *</a>
   
 
           
@@ -4953,7 +5289,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Prompt-Engineering/PromptCode/" class="">(原理)[Prompting]Coding</a>
+    <a href="/www6vAIGC/docs/Prompt-Engineering/PromptCode/" class="">
+      (原理)[Prompting]Coding</a>
   
 
           
@@ -4971,7 +5308,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Prompt-Engineering/Prompt/" class="">(原理)[Prompting]How to use</a>
+    <a href="/www6vAIGC/docs/Prompt-Engineering/Prompt/" class="">
+      (原理)[Prompting]How to use</a>
   
 
           
@@ -4989,7 +5327,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Prompt-Engineering/PromptOpenai/" class="">(原理)[Openai] Prompt</a>
+    <a href="/www6vAIGC/docs/Prompt-Engineering/PromptOpenai/" class="">
+      (原理)[Openai] Prompt</a>
   
 
           
@@ -5007,7 +5346,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Prompt-Engineering/PromptingGrok/" class="">(原理)Grok 提示框架</a>
+    <a href="/www6vAIGC/docs/Prompt-Engineering/PromptingGrok/" class="">
+      (原理)Grok 提示框架</a>
   
 
           
@@ -5025,7 +5365,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Prompt-Engineering/PromptResearch/" class="">(实践)Research Prompt</a>
+    <a href="/www6vAIGC/docs/Prompt-Engineering/PromptResearch/" class="">
+      (实践)Research Prompt</a>
   
 
           
@@ -5049,8 +5390,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-951bebaba4a0e7ffcc11ac548251e389" class="toggle"  />
-    <label for="section-951bebaba4a0e7ffcc11ac548251e389" class="flex justify-between">
-      <a role="button" class="">DeepResearch</a>
+    <label for="section-951bebaba4a0e7ffcc11ac548251e389" class="flex">
+      <a role="button" class="">
+        DeepResearch</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -5064,7 +5407,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <span>实现</span>
+    <a>
+      实现</a>
   
 
           
@@ -5077,25 +5421,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Deep-Research/%E5%AE%9E%E7%8E%B0/DeepResearch/" class="">(原理&amp;实战)Deep Research</a>
-  
-
-          
-  <ul>
-    
-  </ul>
-
-        </li>
-      
-    
-      
-        <li>
-          
-  
-  
-
-  
-    <a href="/www6vAIGC/docs/Deep-Research/%E5%AE%9E%E7%8E%B0/DeepResearchJina/" class="">(原理|实现){Jina}Deep Research</a>
+    <a href="/www6vAIGC/docs/Deep-Research/%E5%AE%9E%E7%8E%B0/DeepResearch/" class="">
+      (原理&amp;实战)Deep Research</a>
   
 
           
@@ -5113,7 +5440,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Deep-Research/%E5%AE%9E%E7%8E%B0/DeepresearchGoogle/" class="">(Google)Deep Research</a>
+    <a href="/www6vAIGC/docs/Deep-Research/%E5%AE%9E%E7%8E%B0/DeepResearchJina/" class="">
+      (原理|实现){Jina}Deep Research</a>
   
 
           
@@ -5131,7 +5459,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Deep-Research/%E5%AE%9E%E7%8E%B0/DeepresearchLanggraph/" class="">(Langgraph)Deep Research</a>
+    <a href="/www6vAIGC/docs/Deep-Research/%E5%AE%9E%E7%8E%B0/DeepresearchGoogle/" class="">
+      (Google)Deep Research</a>
   
 
           
@@ -5149,7 +5478,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Deep-Research/%E5%AE%9E%E7%8E%B0/OpenManus/" class="">(实现)OpenManus *</a>
+    <a href="/www6vAIGC/docs/Deep-Research/%E5%AE%9E%E7%8E%B0/DeepresearchLanggraph/" class="">
+      (Langgraph)Deep Research</a>
   
 
           
@@ -5167,7 +5497,27 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Deep-Research/%E5%AE%9E%E7%8E%B0/researchSystem/" class="">(实践)Research system[Anthropic]</a>
+    <a href="/www6vAIGC/docs/Deep-Research/%E5%AE%9E%E7%8E%B0/OpenManus/" class="">
+      (实现)OpenManus *</a>
+  
+
+          
+  <ul>
+    
+  </ul>
+
+        </li>
+      
+    
+      
+        <li>
+          
+  
+  
+
+  
+    <a href="/www6vAIGC/docs/Deep-Research/%E5%AE%9E%E7%8E%B0/researchSystem/" class="">
+      (实践)Research system[Anthropic]</a>
   
 
           
@@ -5190,7 +5540,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <span>Overview</span>
+    <a>
+      Overview</a>
   
 
           
@@ -5203,7 +5554,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Deep-Research/research/deep-research/" class="">(原理&amp;实战)技术全景</a>
+    <a href="/www6vAIGC/docs/Deep-Research/research/deep-research/" class="">
+      (原理&amp;实战)技术全景</a>
   
 
           
@@ -5232,8 +5584,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-def011b742c3bb564ed84bad958a8bb9" class="toggle"  />
-    <label for="section-def011b742c3bb564ed84bad958a8bb9" class="flex justify-between">
-      <a role="button" class="">FineTuning</a>
+    <label for="section-def011b742c3bb564ed84bad958a8bb9" class="flex">
+      <a role="button" class="">
+        FineTuning</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -5248,8 +5602,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-b1c6c40bb101131e4fe5a95225175846" class="toggle"  />
-    <label for="section-b1c6c40bb101131e4fe5a95225175846" class="flex justify-between">
-      <a role="button" class="">Instruct Tuning</a>
+    <label for="section-b1c6c40bb101131e4fe5a95225175846" class="flex">
+      <a role="button" class="">
+        Instruct Tuning</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -5263,7 +5619,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/FineTuning/Instruct-Tuning/InstructTuning/" class="">(原理)Instruct Tuning</a>
+    <a href="/www6vAIGC/docs/FineTuning/Instruct-Tuning/InstructTuning/" class="">
+      (原理)Instruct Tuning</a>
   
 
           
@@ -5281,7 +5638,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/FineTuning/Instruct-Tuning/InstructTuningSurvey/" class="">(Survey)Instruct Tuning</a>
+    <a href="/www6vAIGC/docs/FineTuning/Instruct-Tuning/InstructTuningSurvey/" class="">
+      (Survey)Instruct Tuning</a>
   
 
           
@@ -5305,8 +5663,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-a5f257b0a67dc566e55c98245e32a9a3" class="toggle"  />
-    <label for="section-a5f257b0a67dc566e55c98245e32a9a3" class="flex justify-between">
-      <a role="button" class="">实践 *</a>
+    <label for="section-a5f257b0a67dc566e55c98245e32a9a3" class="flex">
+      <a role="button" class="">
+        实践 *</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -5320,7 +5680,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/FineTuning/%E5%AE%9E%E8%B7%B5/FineTuningBestPractice/" class="">(最佳实践)SFT  &#43;</a>
+    <a href="/www6vAIGC/docs/FineTuning/%E5%AE%9E%E8%B7%B5/FineTuningBestPractice/" class="">
+      (最佳实践)SFT  &#43;</a>
   
 
           
@@ -5338,7 +5699,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/FineTuning/%E5%AE%9E%E8%B7%B5/FineTuningWhen/" class="">(原理)Fine-Tuning 时机</a>
+    <a href="/www6vAIGC/docs/FineTuning/%E5%AE%9E%E8%B7%B5/FineTuningWhen/" class="">
+      (原理)Fine-Tuning 时机</a>
   
 
           
@@ -5356,7 +5718,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/FineTuning/%E5%AE%9E%E8%B7%B5/FineTuningBert/" class="">Fine Tuning-Bert</a>
+    <a href="/www6vAIGC/docs/FineTuning/%E5%AE%9E%E8%B7%B5/FineTuningBert/" class="">
+      Fine Tuning-Bert</a>
   
 
           
@@ -5380,8 +5743,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-bc06fe507152e253f2b8fedc786f69f9" class="toggle"  />
-    <label for="section-bc06fe507152e253f2b8fedc786f69f9" class="flex justify-between">
-      <a role="button" class="">PEFT *</a>
+    <label for="section-bc06fe507152e253f2b8fedc786f69f9" class="flex">
+      <a role="button" class="">
+        PEFT *</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -5395,7 +5760,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/FineTuning/PEFT/FineTuning/" class="">(原理)PEFT &#43;</a>
+    <a href="/www6vAIGC/docs/FineTuning/PEFT/FineTuning/" class="">
+      (原理)PEFT &#43;</a>
   
 
           
@@ -5413,7 +5779,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/FineTuning/PEFT/FineTuningPEFT/" class="">(实战)PEFT 概述</a>
+    <a href="/www6vAIGC/docs/FineTuning/PEFT/FineTuningPEFT/" class="">
+      (实战)PEFT 概述</a>
   
 
           
@@ -5431,7 +5798,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <span>Soft Prompt</span>
+    <a>
+      Soft Prompt</a>
   
 
           
@@ -5444,25 +5812,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/FineTuning/PEFT/Soft-Prompt/PromptTuning/" class="">(原理)Prompt Tuning</a>
-  
-
-          
-  <ul>
-    
-  </ul>
-
-        </li>
-      
-    
-      
-        <li>
-          
-  
-  
-
-  
-    <a href="/www6vAIGC/docs/FineTuning/PEFT/Soft-Prompt/PEFTPtuning/" class="">P-Tuning</a>
+    <a href="/www6vAIGC/docs/FineTuning/PEFT/Soft-Prompt/PromptTuning/" class="">
+      (原理)Prompt Tuning</a>
   
 
           
@@ -5480,7 +5831,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/FineTuning/PEFT/Soft-Prompt/PEFTPtuningPractice/" class="">(实战)PEFT P-Tuning</a>
+    <a href="/www6vAIGC/docs/FineTuning/PEFT/Soft-Prompt/PEFTPtuning/" class="">
+      P-Tuning</a>
   
 
           
@@ -5498,7 +5850,27 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/FineTuning/PEFT/Soft-Prompt/PromptTuningPractice/" class="">(实战)PromptTuning</a>
+    <a href="/www6vAIGC/docs/FineTuning/PEFT/Soft-Prompt/PEFTPtuningPractice/" class="">
+      (实战)PEFT P-Tuning</a>
+  
+
+          
+  <ul>
+    
+  </ul>
+
+        </li>
+      
+    
+      
+        <li>
+          
+  
+  
+
+  
+    <a href="/www6vAIGC/docs/FineTuning/PEFT/Soft-Prompt/PromptTuningPractice/" class="">
+      (实战)PromptTuning</a>
   
 
           
@@ -5521,7 +5893,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <span>Lora</span>
+    <a>
+      Lora</a>
   
 
           
@@ -5534,7 +5907,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/FineTuning/PEFT/Lora/PEFTQLora/" class="">(原理|实战) QLoRA *</a>
+    <a href="/www6vAIGC/docs/FineTuning/PEFT/Lora/PEFTQLora/" class="">
+      (原理|实战) QLoRA *</a>
   
 
           
@@ -5552,7 +5926,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/FineTuning/PEFT/Lora/PEFTLora/" class="">(实战) Lora &#43;</a>
+    <a href="/www6vAIGC/docs/FineTuning/PEFT/Lora/PEFTLora/" class="">
+      (实战) Lora &#43;</a>
   
 
           
@@ -5581,8 +5956,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-e5a2d91bf05e0b3fb062aa63c1e16e24" class="toggle"  />
-    <label for="section-e5a2d91bf05e0b3fb062aa63c1e16e24" class="flex justify-between">
-      <a role="button" class="">Data</a>
+    <label for="section-e5a2d91bf05e0b3fb062aa63c1e16e24" class="flex">
+      <a role="button" class="">
+        Data</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -5596,7 +5973,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <span>Data Quality</span>
+    <a>
+      Data Quality</a>
   
 
           
@@ -5609,7 +5987,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <span>Instruction Quality</span>
+    <a>
+      Instruction Quality</a>
   
 
           
@@ -5622,61 +6001,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/FineTuning/Data/Data-Quality/Instruction-Quality/DataSFTQuality/" class="">(原理)LIMA, LESS</a>
-  
-
-          
-  <ul>
-    
-  </ul>
-
-        </li>
-      
-    
-  </ul>
-
-        </li>
-      
-    
-      
-        <li>
-          
-  
-  
-
-  
-    <span>Instruction Diversity</span>
-  
-
-          
-  <ul>
-    
-      
-        <li>
-          
-  
-  
-
-  
-    <a href="/www6vAIGC/docs/FineTuning/Data/Data-Quality/Instruction-Diversity/SelfInstruct/" class="">(原理)SELF-INSTRUCT&#43;</a>
-  
-
-          
-  <ul>
-    
-  </ul>
-
-        </li>
-      
-    
-      
-        <li>
-          
-  
-  
-
-  
-    <a href="/www6vAIGC/docs/FineTuning/Data/Data-Quality/Instruction-Diversity/DataSelfQA/" class="">(原理|实战)Self-QA *</a>
+    <a href="/www6vAIGC/docs/FineTuning/Data/Data-Quality/Instruction-Quality/DataSFTQuality/" class="">
+      (原理)LIMA, LESS</a>
   
 
           
@@ -5699,7 +6025,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <span>Instruction Complexity</span>
+    <a>
+      Instruction Diversity</a>
   
 
           
@@ -5712,21 +6039,12 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/FineTuning/Data/Data-Quality/Instruction-Complexity/DataWizard/" class="">(原理)Wizard</a>
+    <a href="/www6vAIGC/docs/FineTuning/Data/Data-Quality/Instruction-Diversity/SelfInstruct/" class="">
+      (原理)SELF-INSTRUCT&#43;</a>
   
 
           
   <ul>
-    
-  </ul>
-
-        </li>
-      
-    
-  </ul>
-
-        </li>
-      
     
   </ul>
 
@@ -5740,20 +6058,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <span>Task composition</span>
-  
-
-          
-  <ul>
-    
-      
-        <li>
-          
-  
-  
-
-  
-    <a href="/www6vAIGC/docs/FineTuning/Data/Task-composition/DatasetSFT/" class="">(原理)SFT 数据组合 *</a>
+    <a href="/www6vAIGC/docs/FineTuning/Data/Data-Quality/Instruction-Diversity/DataSelfQA/" class="">
+      (原理|实战)Self-QA *</a>
   
 
           
@@ -5776,7 +6082,89 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/FineTuning/Data/DataSFTScaling/" class="">(原理)SFT Scaling</a>
+    <a>
+      Instruction Complexity</a>
+  
+
+          
+  <ul>
+    
+      
+        <li>
+          
+  
+  
+
+  
+    <a href="/www6vAIGC/docs/FineTuning/Data/Data-Quality/Instruction-Complexity/DataWizard/" class="">
+      (原理)Wizard</a>
+  
+
+          
+  <ul>
+    
+  </ul>
+
+        </li>
+      
+    
+  </ul>
+
+        </li>
+      
+    
+  </ul>
+
+        </li>
+      
+    
+      
+        <li>
+          
+  
+  
+
+  
+    <a>
+      Task composition</a>
+  
+
+          
+  <ul>
+    
+      
+        <li>
+          
+  
+  
+
+  
+    <a href="/www6vAIGC/docs/FineTuning/Data/Task-composition/DatasetSFT/" class="">
+      (原理)SFT 数据组合 *</a>
+  
+
+          
+  <ul>
+    
+  </ul>
+
+        </li>
+      
+    
+  </ul>
+
+        </li>
+      
+    
+      
+        <li>
+          
+  
+  
+
+  
+    <a href="/www6vAIGC/docs/FineTuning/Data/DataSFTScaling/" class="">
+      (原理)SFT Scaling</a>
   
 
           
@@ -5794,7 +6182,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/FineTuning/Data/DataSelection/" class="">(原理)Data Selection</a>
+    <a href="/www6vAIGC/docs/FineTuning/Data/DataSelection/" class="">
+      (原理)Data Selection</a>
   
 
           
@@ -5812,7 +6201,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/FineTuning/Data/DatasetSFTList/" class="">(List)SFT数据集</a>
+    <a href="/www6vAIGC/docs/FineTuning/Data/DatasetSFTList/" class="">
+      (List)SFT数据集</a>
   
 
           
@@ -5841,8 +6231,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-ec440fd30b4fccc02d2866bf269d3c1c" class="toggle"  />
-    <label for="section-ec440fd30b4fccc02d2866bf269d3c1c" class="flex justify-between">
-      <a role="button" class="">AI Native</a>
+    <label for="section-ec440fd30b4fccc02d2866bf269d3c1c" class="flex">
+      <a role="button" class="">
+        AI Native</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -5856,7 +6248,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/AI-Native/AI-nativeminimax/" class="">AI原生组织实践(MiniMax)</a>
+    <a href="/www6vAIGC/docs/AI-Native/AI-nativeminimax/" class="">
+      AI原生组织实践(MiniMax)</a>
   
 
           
@@ -5874,7 +6267,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/AI-Native/Claude-tag/" class="">Claude tag</a>
+    <a href="/www6vAIGC/docs/AI-Native/Claude-tag/" class="">
+      Claude tag</a>
   
 
           
@@ -5892,7 +6286,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/AI-Native/Ai-nativeali/" class="">AI native与人机协作[阿里]</a>
+    <a href="/www6vAIGC/docs/AI-Native/Ai-nativeali/" class="">
+      AI native与人机协作[阿里]</a>
   
 
           
@@ -5910,7 +6305,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/AI-Native/SDLC/" class="">AI-native SDLC</a>
+    <a href="/www6vAIGC/docs/AI-Native/SDLC/" class="">
+      AI-native SDLC</a>
   
 
           
@@ -5928,7 +6324,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/AI-Native/AI-nativeclaude/" class="">Bottleneck Shift in AI-native Engineering[claude]</a>
+    <a href="/www6vAIGC/docs/AI-Native/AI-nativeclaude/" class="">
+      Bottleneck Shift in AI-native Engineering[claude]</a>
   
 
           
@@ -5946,7 +6343,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/AI-Native/Building-verification-loops/" class="">Building verification loops</a>
+    <a href="/www6vAIGC/docs/AI-Native/Building-verification-loops/" class="">
+      Building verification loops</a>
   
 
           
@@ -5970,8 +6368,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-c4d50087126f44db07d7a7f0faa67711" class="toggle"  />
-    <label for="section-c4d50087126f44db07d7a7f0faa67711" class="flex justify-between">
-      <a role="button" class="">Langchain</a>
+    <label for="section-c4d50087126f44db07d7a7f0faa67711" class="flex">
+      <a role="button" class="">
+        Langchain</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -5985,7 +6385,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Langchain/DeepAgent/" class="">Deep Agents</a>
+    <a href="/www6vAIGC/docs/Langchain/DeepAgent/" class="">
+      Deep Agents</a>
   
 
           
@@ -6003,7 +6404,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Langchain/Langchain/" class="">Langchain</a>
+    <a href="/www6vAIGC/docs/Langchain/Langchain/" class="">
+      Langchain</a>
   
 
           
@@ -6021,7 +6423,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Langchain/Retrievers/" class="">Retrievers</a>
+    <a href="/www6vAIGC/docs/Langchain/Retrievers/" class="">
+      Retrievers</a>
   
 
           
@@ -6039,7 +6442,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Langchain/LangchainAgent/" class="">Langchain  Agent</a>
+    <a href="/www6vAIGC/docs/Langchain/LangchainAgent/" class="">
+      Langchain  Agent</a>
   
 
           
@@ -6063,8 +6467,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-461a4404ae59395291876d9268139c73" class="toggle"  />
-    <label for="section-461a4404ae59395291876d9268139c73" class="flex justify-between">
-      <a role="button" class="">Application</a>
+    <label for="section-461a4404ae59395291876d9268139c73" class="flex">
+      <a role="button" class="">
+        Application</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -6078,7 +6484,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Application/gpt/" class="">GPT-工具和应用</a>
+    <a href="/www6vAIGC/docs/Application/gpt/" class="">
+      GPT-工具和应用</a>
   
 
           
@@ -6096,7 +6503,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/Application/VectorStore/" class="">向量数据库</a>
+    <a href="/www6vAIGC/docs/Application/VectorStore/" class="">
+      向量数据库</a>
   
 
           
@@ -6120,8 +6528,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-201c6a76493305ad9ca2aa393572859d" class="toggle"  />
-    <label for="section-201c6a76493305ad9ca2aa393572859d" class="flex justify-between">
-      <a role="button" class="">其他</a>
+    <label for="section-201c6a76493305ad9ca2aa393572859d" class="flex">
+      <a role="button" class="">
+        其他</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -6135,7 +6545,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/1000.%E5%85%B6%E4%BB%96/self-work/" class="">自己的工作</a>
+    <a href="/www6vAIGC/docs/1000.%E5%85%B6%E4%BB%96/self-work/" class="">
+      自己的工作</a>
   
 
           
@@ -6153,7 +6564,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/1000.%E5%85%B6%E4%BB%96/AgentCategory/" class="">(原理)Agent 分类[有趣|有用]</a>
+    <a href="/www6vAIGC/docs/1000.%E5%85%B6%E4%BB%96/AgentCategory/" class="">
+      (原理)Agent 分类[有趣|有用]</a>
   
 
           
@@ -6177,8 +6589,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-70d5dd9b90e235ff5866431029cf8b59" class="toggle"  />
-    <label for="section-70d5dd9b90e235ff5866431029cf8b59" class="flex justify-between">
-      <a role="button" class="">archived</a>
+    <label for="section-70d5dd9b90e235ff5866431029cf8b59" class="flex">
+      <a role="button" class="">
+        archived</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -6193,8 +6607,10 @@ https://github.com/alex-shpak/hugo-book
 
   
     <input type="checkbox" id="section-dd43bd9e9ce29ba448df68a744b278d2" class="toggle"  />
-    <label for="section-dd43bd9e9ce29ba448df68a744b278d2" class="flex justify-between">
-      <a role="button" class="">Dify</a>
+    <label for="section-dd43bd9e9ce29ba448df68a744b278d2" class="flex">
+      <a role="button" class="">
+        Dify</a>
+      <img src="/www6vAIGC/icons/chevron-right.svg" class="book-icon" alt="Expand" />
     </label>
   
 
@@ -6208,7 +6624,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/2000.archived/Dify/Dify/" class="">(实现)Dify *</a>
+    <a href="/www6vAIGC/docs/2000.archived/Dify/Dify/" class="">
+      (实现)Dify *</a>
   
 
           
@@ -6226,7 +6643,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/2000.archived/Dify/DifySandbox/" class="">(实现)Dify sandbox *</a>
+    <a href="/www6vAIGC/docs/2000.archived/Dify/DifySandbox/" class="">
+      (实现)Dify sandbox *</a>
   
 
           
@@ -6244,7 +6662,8 @@ https://github.com/alex-shpak/hugo-book
   
 
   
-    <a href="/www6vAIGC/docs/2000.archived/Dify/Dify-deploy/" class="">(实践)Dify 生产部署 *</a>
+    <a href="/www6vAIGC/docs/2000.archived/Dify/Dify-deploy/" class="">
+      (实践)Dify 生产部署 *</a>
   
 
           
@@ -6266,7 +6685,6 @@ https://github.com/alex-shpak/hugo-book
       
     
   </ul>
-
 
 
 
@@ -6288,30 +6706,31 @@ https://github.com/alex-shpak/hugo-book
   <script>(function(){var e=document.querySelector("aside .book-menu-content");addEventListener("beforeunload",function(){localStorage.setItem("menu.scrollTop",e.scrollTop)}),e.scrollTop=localStorage.getItem("menu.scrollTop")})()</script>
 
 
+
+  </div>
+</aside>
  
-      </div>
-    </aside>
 
     <div class="book-page">
-      <header class="book-header">
+      <header class="book-header hidden">
         
   <div class="flex align-center justify-between">
   <label for="menu-control">
-    <img src="/www6vAIGC/svg/menu.svg" class="book-icon" alt="Menu" />
+    <img src="/www6vAIGC/icons/menu.svg" class="book-icon" alt="Menu" />
   </label>
 
   <h3>Claude Code</h3>
 
   <label for="toc-control">
     
-    <img src="/www6vAIGC/svg/toc.svg" class="book-icon" alt="Table of Contents" />
+    <img src="/www6vAIGC/icons/toc.svg" class="book-icon" alt="Table of Contents" />
     
   </label>
 </div>
 
 
   
-  <aside class="hidden clearfix">
+  <aside class="hidden">
     
   
 <nav id="TableOfContents">
@@ -6417,19 +6836,12 @@ https://github.com/alex-shpak/hugo-book
 
       
       
-  <article class="markdown book-article"><h1 id="claude-code-subagent-原理与设计实现深度解析">
-  Claude Code Subagent 原理与设计实现深度解析
-  <a class="anchor" href="#claude-code-subagent-%e5%8e%9f%e7%90%86%e4%b8%8e%e8%ae%be%e8%ae%a1%e5%ae%9e%e7%8e%b0%e6%b7%b1%e5%ba%a6%e8%a7%a3%e6%9e%90">#</a>
-</h1>
-<blockquote>
+  <article class="markdown book-article"><h1 id="claude-code-subagent-原理与设计实现深度解析">Claude Code Subagent 原理与设计实现深度解析<a class="anchor" href="#claude-code-subagent-%e5%8e%9f%e7%90%86%e4%b8%8e%e8%ae%be%e8%ae%a1%e5%ae%9e%e7%8e%b0%e6%b7%b1%e5%ba%a6%e8%a7%a3%e6%9e%90">#</a></h1>
+<blockquote class='book-hint '>
 <p>&ldquo;Fork yourself when the intermediate tool output isn&rsquo;t worth keeping in your context.&rdquo; — Claude Code source code comments, <code>src/tools/AgentTool/prompt.ts</code></p>
-</blockquote>
-<p>作为 AI 编码代理领域的标杆产品，Claude Code（Anthropic）的 Subagent 系统代表了一种对 <strong>上下文隔离、并行执行和专业化分工</strong> 的精妙工程实践。本文深入源码与官方文档，逐层拆解其设计哲学与实现细节。</p>
+</blockquote><p>作为 AI 编码代理领域的标杆产品，Claude Code（Anthropic）的 Subagent 系统代表了一种对 <strong>上下文隔离、并行执行和专业化分工</strong> 的精妙工程实践。本文深入源码与官方文档，逐层拆解其设计哲学与实现细节。</p>
 <hr>
-<h2 id="一引言为什么需要-subagent">
-  一、引言：为什么需要 Subagent？
-  <a class="anchor" href="#%e4%b8%80%e5%bc%95%e8%a8%80%e4%b8%ba%e4%bb%80%e4%b9%88%e9%9c%80%e8%a6%81-subagent">#</a>
-</h2>
+<h2 id="一引言为什么需要-subagent">一、引言：为什么需要 Subagent？<a class="anchor" href="#%e4%b8%80%e5%bc%95%e8%a8%80%e4%b8%ba%e4%bb%80%e4%b9%88%e9%9c%80%e8%a6%81-subagent">#</a></h2>
 <p>大语言模型面临一个根本矛盾：<strong>上下文窗口是有限的，而代码库是无限的</strong>。</p>
 <p>当代理需要同时完成以下工作时，单一会话必然陷入困境：</p>
 <ul>
@@ -6440,10 +6852,7 @@ https://github.com/alex-shpak/hugo-book
 <p>如果这些工作都在同一个会话中进行，探索产生的大量中间结果会迅速污染上下文窗口，挤占实现所需的上下文空间。Anthropic 的解决方案是 <strong>Subagent</strong> —— 将探索、研究和实现委派到独立的上下文窗口中，主会话只接收精炼的摘要。</p>
 <p>这与 Designing Data-Intensive Applications（DDIA）中 &ldquo;分离关注点&rdquo; 的设计原则一致：将上下文敏感的工作（探索）与上下文无关的工作（实现）解耦，使系统各部分可以独立扩展。</p>
 <hr>
-<h2 id="二系统总览四层-agent-架构">
-  二、系统总览：四层 Agent 架构
-  <a class="anchor" href="#%e4%ba%8c%e7%b3%bb%e7%bb%9f%e6%80%bb%e8%a7%88%e5%9b%9b%e5%b1%82-agent-%e6%9e%b6%e6%9e%84">#</a>
-</h2>
+<h2 id="二系统总览四层-agent-架构">二、系统总览：四层 Agent 架构<a class="anchor" href="#%e4%ba%8c%e7%b3%bb%e7%bb%9f%e6%80%bb%e8%a7%88%e5%9b%9b%e5%b1%82-agent-%e6%9e%b6%e6%9e%84">#</a></h2>
 <p>Claude Code 并非只有一个 &ldquo;子代理&rdquo; 概念，而是构建了 <strong>四层递进的代理体系</strong>：</p>
 <table>
   <thead>
@@ -6491,8 +6900,7 @@ https://github.com/alex-shpak/hugo-book
 │                                                             │
 │  Agent tool ──────────────────────────────► 调度层            │
 │  spawnMultiAgent.ts ─────────────────────► 团队协调           │
-└─────────────────────────────────────────────────────────────┘
-</code></pre><p><strong>源码参考</strong>：</p>
+└─────────────────────────────────────────────────────────────┘</code></pre><p><strong>源码参考</strong>：</p>
 <ul>
 <li>Agent tool 核心：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/tools/AgentTool/AgentTool.tsx"><code>src/tools/AgentTool/AgentTool.tsx</code></a></li>
 <li>Fork 机制：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/tools/AgentTool/forkSubagent.ts"><code>src/tools/AgentTool/forkSubagent.ts</code></a></li>
@@ -6500,14 +6908,8 @@ https://github.com/alex-shpak/hugo-book
 <li>官方文档：<a href="https://code.claude.com/docs/en/sub-agents.md">Create custom subagents</a>、<a href="https://code.claude.com/docs/en/agent-teams.md">Agent teams</a></li>
 </ul>
 <hr>
-<h2 id="三subagent-定义系统">
-  三、Subagent 定义系统
-  <a class="anchor" href="#%e4%b8%89subagent-%e5%ae%9a%e4%b9%89%e7%b3%bb%e7%bb%9f">#</a>
-</h2>
-<h3 id="31-定义来源与五级优先级">
-  3.1 定义来源与五级优先级
-  <a class="anchor" href="#31-%e5%ae%9a%e4%b9%89%e6%9d%a5%e6%ba%90%e4%b8%8e%e4%ba%94%e7%ba%a7%e4%bc%98%e5%85%88%e7%ba%a7">#</a>
-</h3>
+<h2 id="三subagent-定义系统">三、Subagent 定义系统<a class="anchor" href="#%e4%b8%89subagent-%e5%ae%9a%e4%b9%89%e7%b3%bb%e7%bb%9f">#</a></h2>
+<h3 id="31-定义来源与五级优先级">3.1 定义来源与五级优先级<a class="anchor" href="#31-%e5%ae%9a%e4%b9%89%e6%9d%a5%e6%ba%90%e4%b8%8e%e4%ba%94%e7%ba%a7%e4%bc%98%e5%85%88%e7%ba%a7">#</a></h3>
 <p>Subagent 并非只能手工创建，而是来自 <strong>五个层次</strong> 的定义源，按优先级从高到低排列：</p>
 <table>
   <thead>
@@ -6553,10 +6955,7 @@ https://github.com/alex-shpak/hugo-book
 </table>
 <p><strong>设计解读</strong>：优先级从窄到宽排列 —— 最具体的定义覆盖最通用的定义。这与 CSS 的层叠规则、Linux 的配置加载顺序（<code>/etc</code> → <code>~/.config</code> → CLI flags）一脉相承。</p>
 <p><strong>源码参考</strong>：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/tools/AgentTool/loadAgentsDir.ts"><code>src/tools/AgentTool/loadAgentsDir.ts</code></a> — 递归扫描代理目录，同名冲突时最近工作目录优先（v2.1.178+）。</p>
-<h3 id="32-定义格式markdown--yaml-frontmatter">
-  3.2 定义格式：Markdown + YAML frontmatter
-  <a class="anchor" href="#32-%e5%ae%9a%e4%b9%89%e6%a0%bc%e5%bc%8fmarkdown--yaml-frontmatter">#</a>
-</h3>
+<h3 id="32-定义格式markdown--yaml-frontmatter">3.2 定义格式：Markdown + YAML frontmatter<a class="anchor" href="#32-%e5%ae%9a%e4%b9%89%e6%a0%bc%e5%bc%8fmarkdown--yaml-frontmatter">#</a></h3>
 <p>每个 Subagent 是一个 Markdown 文件，YAML frontmatter 定义元数据，正文即系统提示：</p>
 <div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;"><code class="language-markdown" data-lang="markdown"><span style="display:flex;"><span>---
 </span></span><span style="display:flex;"><span>name: code-reviewer
@@ -6587,11 +6986,7 @@ https://github.com/alex-shpak/hugo-book
 </span></span><span style="display:flex;"><span>You are a code reviewer. When invoked, analyze the code and provide
 </span></span><span style="display:flex;"><span>specific, actionable feedback on quality, security, and best practices.
 </span></span><span style="display:flex;"><span>For each issue found, explain the problem, show the current code,
-</span></span><span style="display:flex;"><span>and provide an improved version.
-</span></span></code></pre></div><h3 id="33-核心字段全解析">
-  3.3 核心字段全解析
-  <a class="anchor" href="#33-%e6%a0%b8%e5%bf%83%e5%ad%97%e6%ae%b5%e5%85%a8%e8%a7%a3%e6%9e%90">#</a>
-</h3>
+</span></span><span style="display:flex;"><span>and provide an improved version.</span></span></code></pre></div><h3 id="33-核心字段全解析">3.3 核心字段全解析<a class="anchor" href="#33-%e6%a0%b8%e5%bf%83%e5%ad%97%e6%ae%b5%e5%85%a8%e8%a7%a3%e6%9e%90">#</a></h3>
 <table>
   <thead>
       <tr>
@@ -6705,10 +7100,7 @@ https://github.com/alex-shpak/hugo-book
 <li>Zod Schema 定义：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/tools/AgentTool/loadAgentsDir.ts"><code>src/tools/AgentTool/loadAgentsDir.ts</code></a> (<code>AgentJsonSchema</code>)</li>
 <li>字段解析与验证：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/utils/markdownConfigLoader.ts"><code>src/utils/markdownConfigLoader.ts</code></a></li>
 </ul>
-<h3 id="34-加载与热重载机制">
-  3.4 加载与热重载机制
-  <a class="anchor" href="#34-%e5%8a%a0%e8%bd%bd%e4%b8%8e%e7%83%ad%e9%87%8d%e8%bd%bd%e6%9c%ba%e5%88%b6">#</a>
-</h3>
+<h3 id="34-加载与热重载机制">3.4 加载与热重载机制<a class="anchor" href="#34-%e5%8a%a0%e8%bd%bd%e4%b8%8e%e7%83%ad%e9%87%8d%e8%bd%bd%e6%9c%ba%e5%88%b6">#</a></h3>
 <p>Claude Code 对代理目录使用文件系统 watcher：</p>
 <ul>
 <li><strong>热重载</strong>：文件变更后几秒内自动生效，无需重启</li>
@@ -6717,14 +7109,8 @@ https://github.com/alex-shpak/hugo-book
 </ul>
 <p><strong>源码参考</strong>：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/tools/AgentTool/loadAgentsDir.ts"><code>src/tools/AgentTool/loadAgentsDir.ts</code></a> — <code>loadMarkdownFilesForSubdir()</code> 递归扫描，<code>memoize</code> 缓存结果。</p>
 <hr>
-<h2 id="四subagent-执行引擎">
-  四、Subagent 执行引擎
-  <a class="anchor" href="#%e5%9b%9bsubagent-%e6%89%a7%e8%a1%8c%e5%bc%95%e6%93%8e">#</a>
-</h2>
-<h3 id="41-agenttool-核心架构">
-  4.1 AgentTool 核心架构
-  <a class="anchor" href="#41-agenttool-%e6%a0%b8%e5%bf%83%e6%9e%b6%e6%9e%84">#</a>
-</h3>
+<h2 id="四subagent-执行引擎">四、Subagent 执行引擎<a class="anchor" href="#%e5%9b%9bsubagent-%e6%89%a7%e8%a1%8c%e5%bc%95%e6%93%8e">#</a></h2>
+<h3 id="41-agenttool-核心架构">4.1 AgentTool 核心架构<a class="anchor" href="#41-agenttool-%e6%a0%b8%e5%bf%83%e6%9e%b6%e6%9e%84">#</a></h3>
 <p>Agent tool 是 Claude Code 代理系统的 <strong>单一调度入口</strong>（<code>src/tools/AgentTool/AgentTool.tsx</code>），统一处理所有子代理类型：</p>
 <pre tabindex="0"><code>Agent tool input
     ↓
@@ -6743,8 +7129,7 @@ https://github.com/alex-shpak/hugo-book
 │  10. 清理 → disconnectMCP, clearHooks, releaseColor     │
 └─────────────────────────────────────────────────────────┘
     ↓
-Agent result (summary only)
-</code></pre><p><strong>输入 Schema</strong>（<code>src/tools/AgentTool/AgentTool.tsx</code>）：</p>
+Agent result (summary only)</code></pre><p><strong>输入 Schema</strong>（<code>src/tools/AgentTool/AgentTool.tsx</code>）：</p>
 <div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;"><code class="language-typescript" data-lang="typescript"><span style="display:flex;"><span><span style="color:#66d9ef">const</span> <span style="color:#a6e22e">baseInputSchema</span> <span style="color:#f92672">=</span> <span style="color:#a6e22e">z</span>.<span style="color:#66d9ef">object</span>({
 </span></span><span style="display:flex;"><span>  <span style="color:#a6e22e">description</span>: <span style="color:#66d9ef">z.string</span>(),        <span style="color:#75715e">// 3-5 字任务描述
 </span></span></span><span style="display:flex;"><span>  <span style="color:#a6e22e">prompt</span>: <span style="color:#66d9ef">z.string</span>(),             <span style="color:#75715e">// 任务内容
@@ -6758,12 +7143,8 @@ Agent result (summary only)
 </span></span><span style="display:flex;"><span>  <span style="color:#75715e">// 隔离
 </span></span></span><span style="display:flex;"><span>  <span style="color:#a6e22e">isolation</span>: <span style="color:#66d9ef">z.enum</span>([<span style="color:#e6db74">&#39;worktree&#39;</span>]).<span style="color:#a6e22e">optional</span>(),
 </span></span><span style="display:flex;"><span>  <span style="color:#a6e22e">cwd</span>: <span style="color:#66d9ef">z.string</span>().<span style="color:#a6e22e">optional</span>(),
-</span></span><span style="display:flex;"><span>});
-</span></span></code></pre></div><p><strong>源码参考</strong>：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/tools/AgentTool/AgentTool.tsx"><code>src/tools/AgentTool/AgentTool.tsx</code></a> — 完整工具定义，含 lazySchema 按需加载。</p>
-<h3 id="42-完整生命周期">
-  4.2 完整生命周期
-  <a class="anchor" href="#42-%e5%ae%8c%e6%95%b4%e7%94%9f%e5%91%bd%e5%91%a8%e6%9c%9f">#</a>
-</h3>
+</span></span><span style="display:flex;"><span>});</span></span></code></pre></div><p><strong>源码参考</strong>：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/tools/AgentTool/AgentTool.tsx"><code>src/tools/AgentTool/AgentTool.tsx</code></a> — 完整工具定义，含 lazySchema 按需加载。</p>
+<h3 id="42-完整生命周期">4.2 完整生命周期<a class="anchor" href="#42-%e5%ae%8c%e6%95%b4%e7%94%9f%e5%91%bd%e5%91%a8%e6%9c%9f">#</a></h3>
 <pre tabindex="0"><code>┌──────────────────────────────────────────────────────────────┐
 │                     Subagent 生命周期                         │
 │                                                              │
@@ -6796,16 +7177,12 @@ Agent result (summary only)
 │         ├─ releaseAgentColor()                               │
 │         └─ recordSidechainTranscript()                       │
 │                                                              │
-└──────────────────────────────────────────────────────────────┘
-</code></pre><p><strong>源码参考</strong>：</p>
+└──────────────────────────────────────────────────────────────┘</code></pre><p><strong>源码参考</strong>：</p>
 <ul>
 <li>执行入口：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/tools/AgentTool/runAgent.ts"><code>src/tools/AgentTool/runAgent.ts</code></a></li>
 <li>进度追踪：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/tasks/LocalAgentTask/LocalAgentTask.tsx"><code>src/tasks/LocalAgentTask/LocalAgentTask.tsx</code></a></li>
 </ul>
-<h3 id="43-模型解析链">
-  4.3 模型解析链
-  <a class="anchor" href="#43-%e6%a8%a1%e5%9e%8b%e8%a7%a3%e6%9e%90%e9%93%be">#</a>
-</h3>
+<h3 id="43-模型解析链">4.3 模型解析链<a class="anchor" href="#43-%e6%a8%a1%e5%9e%8b%e8%a7%a3%e6%9e%90%e9%93%be">#</a></h3>
 <p>Subagent 的模型选择遵循 <strong>四级优先级</strong>（从高到低）：</p>
 <pre tabindex="0"><code>CLAUDE_CODE_SUBAGENT_MODEL 环境变量
     ↓（未设置则继续）
@@ -6813,18 +7190,14 @@ Agent result (summary only)
     ↓（未指定则继续）
 定义中的 model frontmatter
     ↓（未定义则继续）
-父会话模型（inherit，默认行为）
-</code></pre><p><strong>重要细节</strong>：</p>
+父会话模型（inherit，默认行为）</code></pre><p><strong>重要细节</strong>：</p>
 <ul>
 <li><code>inherit</code> 不是字符串常量，而是语义占位符：<code>resolveTeammateModel()</code> 函数将其替换为父会话的实际模型。</li>
 <li>v2.1.198+ 起，子代理还继承父会话的 <strong>extended thinking</strong> 配置（开→开，关→关），没有独立设置。</li>
 <li>组织管理员可通过 <code>availableModels</code> 策略限制子代理可用的模型。</li>
 </ul>
 <p><strong>源码参考</strong>：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/tools/shared/spawnMultiAgent.ts"><code>src/tools/shared/spawnMultiAgent.ts</code></a> — <code>resolveTeammateModel()</code> 和 <code>getDefaultTeammateModel()</code>。</p>
-<h3 id="44-内置-subagent">
-  4.4 内置 Subagent
-  <a class="anchor" href="#44-%e5%86%85%e7%bd%ae-subagent">#</a>
-</h3>
+<h3 id="44-内置-subagent">4.4 内置 Subagent<a class="anchor" href="#44-%e5%86%85%e7%bd%ae-subagent">#</a></h3>
 <p>Claude Code 自带 5 个内置 Subagent（<code>src/tools/AgentTool/built-in/</code>）：</p>
 <table>
   <thead>
@@ -6886,10 +7259,7 @@ Agent result (summary only)
 <li>注册入口：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/tools/AgentTool/builtInAgents.ts"><code>src/tools/AgentTool/builtInAgents.ts</code></a></li>
 <li>模型继承：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/utils/model/agent.ts"><code>src/utils/model/agent.ts</code></a> — <code>getAgentModel()</code></li>
 </ul>
-<h3 id="45-上下文注入什么到达-subagent">
-  4.5 上下文注入：什么到达 Subagent？
-  <a class="anchor" href="#45-%e4%b8%8a%e4%b8%8b%e6%96%87%e6%b3%a8%e5%85%a5%e4%bb%80%e4%b9%88%e5%88%b0%e8%be%be-subagent">#</a>
-</h3>
+<h3 id="45-上下文注入什么到达-subagent">4.5 上下文注入：什么到达 Subagent？<a class="anchor" href="#45-%e4%b8%8a%e4%b8%8b%e6%96%87%e6%b3%a8%e5%85%a5%e4%bb%80%e4%b9%88%e5%88%b0%e8%be%be-subagent">#</a></h3>
 <p>这是理解 Subagent 设计的关键：<strong>子代理不会继承父会话的完整上下文</strong>。</p>
 <table>
   <thead>
@@ -6947,36 +7317,22 @@ Agent result (summary only)
 </table>
 <p><strong>设计哲学</strong>：子代理是一个 <strong>干净的 slate（干净的起点）</strong>，只携带项目上下文（CLAUDE.md、MCP、skills）和专属系统提示。这确保了探索结果不会污染主会话上下文。</p>
 <hr>
-<h2 id="五fork-机制隐式派生子代理">
-  五、Fork 机制：隐式派生子代理
-  <a class="anchor" href="#%e4%ba%94fork-%e6%9c%ba%e5%88%b6%e9%9a%90%e5%bc%8f%e6%b4%be%e7%94%9f%e5%ad%90%e4%bb%a3%e7%90%86">#</a>
-</h2>
-<h3 id="51-设计哲学">
-  5.1 设计哲学
-  <a class="anchor" href="#51-%e8%ae%be%e8%ae%a1%e5%93%b2%e5%ad%a6">#</a>
-</h3>
-<blockquote>
+<h2 id="五fork-机制隐式派生子代理">五、Fork 机制：隐式派生子代理<a class="anchor" href="#%e4%ba%94fork-%e6%9c%ba%e5%88%b6%e9%9a%90%e5%bc%8f%e6%b4%be%e7%94%9f%e5%ad%90%e4%bb%a3%e7%90%86">#</a></h2>
+<h3 id="51-设计哲学">5.1 设计哲学<a class="anchor" href="#51-%e8%ae%be%e8%ae%a1%e5%93%b2%e5%ad%a6">#</a></h3>
+<blockquote class='book-hint '>
 <p>&ldquo;Fork yourself when the intermediate tool output isn&rsquo;t worth keeping in your context. The criterion is qualitative — &lsquo;will I need this output again&rsquo; — not task size.&rdquo;
 — <a href="https://github.com/oboard/claude-code-rev/blob/main/src/tools/AgentTool/prompt.ts"><code>src/tools/AgentTool/prompt.ts</code></a></p>
-</blockquote>
-<p>Fork 是 Claude Code 中最精妙的设计之一。它的核心思想是：<strong>如果中间结果不值得保留，就不要让它进入你的上下文窗口</strong>。</p>
+</blockquote><p>Fork 是 Claude Code 中最精妙的设计之一。它的核心思想是：<strong>如果中间结果不值得保留，就不要让它进入你的上下文窗口</strong>。</p>
 <pre tabindex="0"><code>普通 Subagent          Fork
 ──────────────        ──────────────
 独立 prompt cache     共享父 prompt cache
 独立系统提示           继承父系统提示（字节级精确）
 独立工具池             继承父工具池
 结果回到父会话          异步通知，不拉取中间结果
-适合 &#34;探索后总结&#34;      适合 &#34;执行后丢弃&#34;
-</code></pre><p><strong>关键优化</strong>：Fork 子代理共享父会话的 prompt cache，这意味着 <strong>fork 几乎不增加额外的 token 成本</strong> —— API 请求前缀字节完全相同，只有最后的 directive 文本块不同。</p>
-<h3 id="52-实现原理">
-  5.2 实现原理
-  <a class="anchor" href="#52-%e5%ae%9e%e7%8e%b0%e5%8e%9f%e7%90%86">#</a>
-</h3>
+适合 &#34;探索后总结&#34;      适合 &#34;执行后丢弃&#34;</code></pre><p><strong>关键优化</strong>：Fork 子代理共享父会话的 prompt cache，这意味着 <strong>fork 几乎不增加额外的 token 成本</strong> —— API 请求前缀字节完全相同，只有最后的 directive 文本块不同。</p>
+<h3 id="52-实现原理">5.2 实现原理<a class="anchor" href="#52-%e5%ae%9e%e7%8e%b0%e5%8e%9f%e7%90%86">#</a></h3>
 <p><strong>源码参考</strong>：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/tools/AgentTool/forkSubagent.ts"><code>src/tools/AgentTool/forkSubagent.ts</code></a></p>
-<h4 id="核心数据结构">
-  核心数据结构
-  <a class="anchor" href="#%e6%a0%b8%e5%bf%83%e6%95%b0%e6%8d%ae%e7%bb%93%e6%9e%84">#</a>
-</h4>
+<h4 id="核心数据结构">核心数据结构<a class="anchor" href="#%e6%a0%b8%e5%bf%83%e6%95%b0%e6%8d%ae%e7%bb%93%e6%9e%84">#</a></h4>
 <div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;"><code class="language-typescript" data-lang="typescript"><span style="display:flex;"><span><span style="color:#66d9ef">export</span> <span style="color:#66d9ef">const</span> <span style="color:#a6e22e">FORK_AGENT</span> <span style="color:#f92672">=</span> {
 </span></span><span style="display:flex;"><span>  <span style="color:#a6e22e">agentType</span><span style="color:#f92672">:</span> <span style="color:#e6db74">&#39;fork&#39;</span>,
 </span></span><span style="display:flex;"><span>  <span style="color:#a6e22e">whenToUse</span><span style="color:#f92672">:</span> <span style="color:#e6db74">&#39;Implicit fork — inherits full conversation context.&#39;</span>,
@@ -6986,11 +7342,7 @@ Agent result (summary only)
 </span></span></span><span style="display:flex;"><span>  <span style="color:#a6e22e">permissionMode</span><span style="color:#f92672">:</span> <span style="color:#e6db74">&#39;bubble&#39;</span>,        <span style="color:#75715e">// 权限提示冒泡到父终端
 </span></span></span><span style="display:flex;"><span>  <span style="color:#a6e22e">source</span><span style="color:#f92672">:</span> <span style="color:#e6db74">&#39;built-in&#39;</span>,
 </span></span><span style="display:flex;"><span>  <span style="color:#a6e22e">getSystemPrompt</span><span style="color:#f92672">:</span> () <span style="color:#f92672">=&gt;</span> <span style="color:#e6db74">&#39;&#39;</span>,       <span style="color:#75715e">// 未使用——直接传递父会话已渲染字节
-</span></span></span><span style="display:flex;"><span>} <span style="color:#a6e22e">satisfies</span> <span style="color:#a6e22e">BuiltInAgentDefinition</span>;
-</span></span></code></pre></div><h4 id="消息构建算法buildforkedmessages">
-  消息构建算法（buildForkedMessages）
-  <a class="anchor" href="#%e6%b6%88%e6%81%af%e6%9e%84%e5%bb%ba%e7%ae%97%e6%b3%95buildforkedmessages">#</a>
-</h4>
+</span></span></span><span style="display:flex;"><span>} <span style="color:#a6e22e">satisfies</span> <span style="color:#a6e22e">BuiltInAgentDefinition</span>;</span></span></code></pre></div><h4 id="消息构建算法buildforkedmessages">消息构建算法（buildForkedMessages）<a class="anchor" href="#%e6%b6%88%e6%81%af%e6%9e%84%e5%bb%ba%e7%ae%97%e6%b3%95buildforkedmessages">#</a></h4>
 <p>为了实现 prompt cache 最大化共享，Fork 的消息构建遵循严格的字节级精确原则：</p>
 <pre tabindex="0"><code>步骤 1: 保留完整的父 assistant 消息（所有 tool_use 块、thinking、text）
          ↓
@@ -7000,12 +7352,8 @@ Agent result (summary only)
 步骤 3: 构建单一 user 消息，末尾追加 per-child directive
          ↓
 结果: [...history, assistant(all_tool_uses), user(placeholder_results..., directive)]
-       ↑ 所有 fork 子代理的 API 请求前缀完全一致，仅最后 directive 不同
-</code></pre><p><strong>为什么这很重要？</strong> Anthropic 的 prompt caching 按字节前缀匹配。如果所有 fork 子代理的前缀完全相同，只有最后一个文本块不同，那么除了最后一个 block，其余全部命中 cache —— 这意味着 fork 的成本接近于零。</p>
-<h3 id="53-防递归机制">
-  5.3 防递归机制
-  <a class="anchor" href="#53-%e9%98%b2%e9%80%92%e5%bd%92%e6%9c%ba%e5%88%b6">#</a>
-</h3>
+       ↑ 所有 fork 子代理的 API 请求前缀完全一致，仅最后 directive 不同</code></pre><p><strong>为什么这很重要？</strong> Anthropic 的 prompt caching 按字节前缀匹配。如果所有 fork 子代理的前缀完全相同，只有最后一个文本块不同，那么除了最后一个 block，其余全部命中 cache —— 这意味着 fork 的成本接近于零。</p>
+<h3 id="53-防递归机制">5.3 防递归机制<a class="anchor" href="#53-%e9%98%b2%e9%80%92%e5%bd%92%e6%9c%ba%e5%88%b6">#</a></h3>
 <p>Fork 子代理本身包含 Agent tool，理论上可以继续 fork。但源码通过检测对话历史中的 <code>&lt;fork-boilerplate&gt;</code> 标签来阻止递归 fork：</p>
 <div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;"><code class="language-typescript" data-lang="typescript"><span style="display:flex;"><span><span style="color:#66d9ef">export</span> <span style="color:#66d9ef">function</span> <span style="color:#a6e22e">isInForkChild</span>(<span style="color:#a6e22e">messages</span>: <span style="color:#66d9ef">MessageType</span>[])<span style="color:#f92672">:</span> <span style="color:#66d9ef">boolean</span> {
 </span></span><span style="display:flex;"><span>  <span style="color:#66d9ef">return</span> <span style="color:#a6e22e">messages</span>.<span style="color:#a6e22e">some</span>(<span style="color:#a6e22e">m</span> <span style="color:#f92672">=&gt;</span> {
@@ -7017,25 +7365,15 @@ Agent result (summary only)
 </span></span><span style="display:flex;"><span>               <span style="color:#a6e22e">block</span>.<span style="color:#a6e22e">text</span>.<span style="color:#a6e22e">includes</span>(<span style="color:#e6db74">`&lt;</span><span style="color:#e6db74">${</span><span style="color:#a6e22e">FORK_BOILERPLATE_TAG</span><span style="color:#e6db74">}</span><span style="color:#e6db74">&gt;`</span>),
 </span></span><span style="display:flex;"><span>    );
 </span></span><span style="display:flex;"><span>  });
-</span></span><span style="display:flex;"><span>}
-</span></span></code></pre></div><h3 id="54-互斥关系">
-  5.4 互斥关系
-  <a class="anchor" href="#54-%e4%ba%92%e6%96%a5%e5%85%b3%e7%b3%bb">#</a>
-</h3>
+</span></span><span style="display:flex;"><span>}</span></span></code></pre></div><h3 id="54-互斥关系">5.4 互斥关系<a class="anchor" href="#54-%e4%ba%92%e6%96%a5%e5%85%b3%e7%b3%bb">#</a></h3>
 <ul>
 <li><strong>Fork ↔ Coordinator mode</strong>：互斥。Coordinator 已有自己的委派模型。</li>
 <li><strong>Fork ↔ 非交互式会话</strong>：不支持。<code>getIsNonInteractiveSession()</code> 返回 true 时禁用。</li>
 </ul>
 <p><strong>源码参考</strong>：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/tools/AgentTool/forkSubagent.ts"><code>src/tools/AgentTool/forkSubagent.ts</code></a> — <code>isForkSubagentEnabled()</code> 门控函数。</p>
 <hr>
-<h2 id="六工具与权限控制">
-  六、工具与权限控制
-  <a class="anchor" href="#%e5%85%ad%e5%b7%a5%e5%85%b7%e4%b8%8e%e6%9d%83%e9%99%90%e6%8e%a7%e5%88%b6">#</a>
-</h2>
-<h3 id="61-工具过滤链resolveagenttools">
-  6.1 工具过滤链（resolveAgentTools）
-  <a class="anchor" href="#61-%e5%b7%a5%e5%85%b7%e8%bf%87%e6%bb%a4%e9%93%beresolveagenttools">#</a>
-</h3>
+<h2 id="六工具与权限控制">六、工具与权限控制<a class="anchor" href="#%e5%85%ad%e5%b7%a5%e5%85%b7%e4%b8%8e%e6%9d%83%e9%99%90%e6%8e%a7%e5%88%b6">#</a></h2>
+<h3 id="61-工具过滤链resolveagenttools">6.1 工具过滤链（resolveAgentTools）<a class="anchor" href="#61-%e5%b7%a5%e5%85%b7%e8%bf%87%e6%bb%a4%e9%93%beresolveagenttools">#</a></h3>
 <p>Subagent 的工具池通过 <strong>先减后加</strong> 的方式计算：</p>
 <pre tabindex="0"><code>父会话完整工具池
     ↓
@@ -7043,17 +7381,13 @@ Agent result (summary only)
     ↓
 如果定义了 tools → 在剩余池上取交集（白名单）
     ↓
-最终工具池
-</code></pre><p><strong>关键规则</strong>：</p>
+最终工具池</code></pre><p><strong>关键规则</strong>：</p>
 <ul>
 <li>如果 <code>tools</code> 和 <code>disallowedTools</code> 共存，<code>disallowedTools</code> 先执行。</li>
 <li>一个工具同时出现在两个列表中 → 被移除（黑名单优先）。</li>
 <li>MCP 级模式：<code>mcp__github</code> 移除整个 GitHub MCP 服务器的所有工具。</li>
 </ul>
-<h3 id="62-agent-工具的-allowlist-语法">
-  6.2 Agent 工具的 Allowlist 语法
-  <a class="anchor" href="#62-agent-%e5%b7%a5%e5%85%b7%e7%9a%84-allowlist-%e8%af%ad%e6%b3%95">#</a>
-</h3>
+<h3 id="62-agent-工具的-allowlist-语法">6.2 Agent 工具的 Allowlist 语法<a class="anchor" href="#62-agent-%e5%b7%a5%e5%85%b7%e7%9a%84-allowlist-%e8%af%ad%e6%b3%95">#</a></h3>
 <p>当代理作为主线程运行时（<code>claude --agent</code>），可以通过 <code>Agent(type)</code> 语法限制可派出的子代理类型：</p>
 <div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#75715e"># 仅允许 worker 和 researcher 两种子代理</span>
 </span></span><span style="display:flex;"><span><span style="color:#f92672">tools</span>: <span style="color:#ae81ff">Agent(worker, researcher), Read, Bash</span>
@@ -7062,13 +7396,9 @@ Agent result (summary only)
 </span></span><span style="display:flex;"><span><span style="color:#f92672">tools</span>: <span style="color:#ae81ff">Agent, Read, Bash</span>
 </span></span><span style="display:flex;"><span>
 </span></span><span style="display:flex;"><span><span style="color:#75715e"># 不写 Agent → 禁止任何子代理</span>
-</span></span><span style="display:flex;"><span><span style="color:#f92672">tools</span>: <span style="color:#ae81ff">Read, Bash</span>
-</span></span></code></pre></div><p><strong>注意</strong>：这个语法仅对主线程代理生效。Subagent 定义中写 <code>Agent</code> 表示允许嵌套子代理（括号内的类型列表被忽略）。</p>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">tools</span>: <span style="color:#ae81ff">Read, Bash</span></span></span></code></pre></div><p><strong>注意</strong>：这个语法仅对主线程代理生效。Subagent 定义中写 <code>Agent</code> 表示允许嵌套子代理（括号内的类型列表被忽略）。</p>
 <p><strong>源码参考</strong>：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/tools/AgentTool/agentToolUtils.ts"><code>src/tools/AgentTool/agentToolUtils.ts</code></a> — <code>resolveAgentTools()</code> 实现。</p>
-<h3 id="63-权限模式继承规则">
-  6.3 权限模式继承规则
-  <a class="anchor" href="#63-%e6%9d%83%e9%99%90%e6%a8%a1%e5%bc%8f%e7%bb%a7%e6%89%bf%e8%a7%84%e5%88%99">#</a>
-</h3>
+<h3 id="63-权限模式继承规则">6.3 权限模式继承规则<a class="anchor" href="#63-%e6%9d%83%e9%99%90%e6%a8%a1%e5%bc%8f%e7%bb%a7%e6%89%bf%e8%a7%84%e5%88%99">#</a></h3>
 <table>
   <thead>
       <tr>
@@ -7102,14 +7432,8 @@ Agent result (summary only)
 </table>
 <p><strong>设计解读</strong>：更宽松的权限模式具有强制性，防止子代理意外引入额外的权限检查。</p>
 <hr>
-<h2 id="七mcp-服务器隔离">
-  七、MCP 服务器隔离
-  <a class="anchor" href="#%e4%b8%83mcp-%e6%9c%8d%e5%8a%a1%e5%99%a8%e9%9a%94%e7%a6%bb">#</a>
-</h2>
-<h3 id="71-两种引用方式">
-  7.1 两种引用方式
-  <a class="anchor" href="#71-%e4%b8%a4%e7%a7%8d%e5%bc%95%e7%94%a8%e6%96%b9%e5%bc%8f">#</a>
-</h3>
+<h2 id="七mcp-服务器隔离">七、MCP 服务器隔离<a class="anchor" href="#%e4%b8%83mcp-%e6%9c%8d%e5%8a%a1%e5%99%a8%e9%9a%94%e7%a6%bb">#</a></h2>
+<h3 id="71-两种引用方式">7.1 两种引用方式<a class="anchor" href="#71-%e4%b8%a4%e7%a7%8d%e5%bc%95%e7%94%a8%e6%96%b9%e5%bc%8f">#</a></h3>
 <p>Subagent 可以通过两种方式引用 MCP 服务器：</p>
 <div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#f92672">mcpServers</span>:
 </span></span><span style="display:flex;"><span>  <span style="color:#75715e"># 方式 1: 字符串引用 → 共享父会话的 MCP 连接</span>
@@ -7119,17 +7443,13 @@ Agent result (summary only)
 </span></span><span style="display:flex;"><span>  - <span style="color:#f92672">playwright</span>:
 </span></span><span style="display:flex;"><span>      <span style="color:#f92672">type</span>: <span style="color:#ae81ff">stdio</span>
 </span></span><span style="display:flex;"><span>      <span style="color:#f92672">command</span>: <span style="color:#ae81ff">npx</span>
-</span></span><span style="display:flex;"><span>      <span style="color:#f92672">args</span>: [<span style="color:#e6db74">&#34;-y&#34;</span>, <span style="color:#e6db74">&#34;@playwright/mcp@latest&#34;</span>]
-</span></span></code></pre></div><p><strong>关键区别</strong>：</p>
+</span></span><span style="display:flex;"><span>      <span style="color:#f92672">args</span>: [<span style="color:#e6db74">&#34;-y&#34;</span>, <span style="color:#e6db74">&#34;@playwright/mcp@latest&#34;</span>]</span></span></code></pre></div><p><strong>关键区别</strong>：</p>
 <ul>
 <li>引用：复用父会话的连接，不增加额外开销</li>
 <li>内联：子代理独占连接，适合那些 <strong>不想出现在父会话上下文中的 MCP 工具</strong></li>
 </ul>
 <p><strong>源码参考</strong>：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/tools/AgentTool/runAgent.ts"><code>src/tools/AgentTool/runAgent.ts</code></a> — <code>initializeAgentMcpServers()</code> 函数。新创建的 MCP 连接在子代理结束时清理，共享连接不关闭。</p>
-<h3 id="72-安全策略">
-  7.2 安全策略
-  <a class="anchor" href="#72-%e5%ae%89%e5%85%a8%e7%ad%96%e7%95%a5">#</a>
-</h3>
+<h3 id="72-安全策略">7.2 安全策略<a class="anchor" href="#72-%e5%ae%89%e5%85%a8%e7%ad%96%e7%95%a5">#</a></h3>
 <table>
   <thead>
       <tr>
@@ -7157,14 +7477,8 @@ Agent result (summary only)
   </tbody>
 </table>
 <hr>
-<h2 id="八持久记忆系统agent-memory">
-  八、持久记忆系统（Agent Memory）
-  <a class="anchor" href="#%e5%85%ab%e6%8c%81%e4%b9%85%e8%ae%b0%e5%bf%86%e7%b3%bb%e7%bb%9fagent-memory">#</a>
-</h2>
-<h3 id="81-三级存储范围">
-  8.1 三级存储范围
-  <a class="anchor" href="#81-%e4%b8%89%e7%ba%a7%e5%ad%98%e5%82%a8%e8%8c%83%e5%9b%b4">#</a>
-</h3>
+<h2 id="八持久记忆系统agent-memory">八、持久记忆系统（Agent Memory）<a class="anchor" href="#%e5%85%ab%e6%8c%81%e4%b9%85%e8%ae%b0%e5%bf%86%e7%b3%bb%e7%bb%9fagent-memory">#</a></h2>
+<h3 id="81-三级存储范围">8.1 三级存储范围<a class="anchor" href="#81-%e4%b8%89%e7%ba%a7%e5%ad%98%e5%82%a8%e8%8c%83%e5%9b%b4">#</a></h3>
 <p>通过 <code>memory</code> 字段启用后，子代理获得一个跨会话持久的记忆目录：</p>
 <table>
   <thead>
@@ -7197,20 +7511,14 @@ Agent result (summary only)
   </tbody>
 </table>
 <p><strong>源码参考</strong>：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/tools/AgentTool/agentMemory.ts"><code>src/tools/AgentTool/agentMemory.ts</code></a> — <code>getAgentMemoryDir()</code> 和 <code>isAgentMemoryPath()</code>。</p>
-<h3 id="82-自动能力注入">
-  8.2 自动能力注入
-  <a class="anchor" href="#82-%e8%87%aa%e5%8a%a8%e8%83%bd%e5%8a%9b%e6%b3%a8%e5%85%a5">#</a>
-</h3>
+<h3 id="82-自动能力注入">8.2 自动能力注入<a class="anchor" href="#82-%e8%87%aa%e5%8a%a8%e8%83%bd%e5%8a%9b%e6%b3%a8%e5%85%a5">#</a></h3>
 <p>启用 <code>memory</code> 后，系统自动：</p>
 <ol>
 <li>将 Read/Write/Edit 工具添加到子代理的工具池</li>
 <li>在系统提示中注入记忆使用说明（读取和写入 <code>MEMORY.md</code> 的指引）</li>
 <li>自动加载 <code>MEMORY.md</code> 的前 200 行或 25KB（取较小值）</li>
 </ol>
-<h3 id="83-安全路径检测">
-  8.3 安全路径检测
-  <a class="anchor" href="#83-%e5%ae%89%e5%85%a8%e8%b7%af%e5%be%84%e6%a3%80%e6%b5%8b">#</a>
-</h3>
+<h3 id="83-安全路径检测">8.3 安全路径检测<a class="anchor" href="#83-%e5%ae%89%e5%85%a8%e8%b7%af%e5%be%84%e6%a3%80%e6%b5%8b">#</a></h3>
 <p><code>isAgentMemoryPath()</code> 函数通过规范化路径并检测前缀，防止路径穿越攻击：</p>
 <div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;"><code class="language-typescript" data-lang="typescript"><span style="display:flex;"><span><span style="color:#66d9ef">export</span> <span style="color:#66d9ef">function</span> <span style="color:#a6e22e">isAgentMemoryPath</span>(<span style="color:#a6e22e">absolutePath</span>: <span style="color:#66d9ef">string</span>)<span style="color:#f92672">:</span> <span style="color:#66d9ef">boolean</span> {
 </span></span><span style="display:flex;"><span>  <span style="color:#66d9ef">const</span> <span style="color:#a6e22e">normalizedPath</span> <span style="color:#f92672">=</span> <span style="color:#a6e22e">normalize</span>(<span style="color:#a6e22e">absolutePath</span>);
@@ -7223,16 +7531,9 @@ Agent result (summary only)
 </span></span><span style="display:flex;"><span>  <span style="color:#75715e">// Local scope
 </span></span></span><span style="display:flex;"><span>  <span style="color:#75715e">// ...
 </span></span></span><span style="display:flex;"><span>  <span style="color:#66d9ef">return</span> <span style="color:#66d9ef">false</span>;
-</span></span><span style="display:flex;"><span>}
-</span></span></code></pre></div><hr>
-<h2 id="九钩子系统hooks">
-  九、钩子系统（Hooks）
-  <a class="anchor" href="#%e4%b9%9d%e9%92%a9%e5%ad%90%e7%b3%bb%e7%bb%9fhooks">#</a>
-</h2>
-<h3 id="91-frontmatter-钩子">
-  9.1 Frontmatter 钩子
-  <a class="anchor" href="#91-frontmatter-%e9%92%a9%e5%ad%90">#</a>
-</h3>
+</span></span><span style="display:flex;"><span>}</span></span></code></pre></div><hr>
+<h2 id="九钩子系统hooks">九、钩子系统（Hooks）<a class="anchor" href="#%e4%b9%9d%e9%92%a9%e5%ad%90%e7%b3%bb%e7%bb%9fhooks">#</a></h2>
+<h3 id="91-frontmatter-钩子">9.1 Frontmatter 钩子<a class="anchor" href="#91-frontmatter-%e9%92%a9%e5%ad%90">#</a></h3>
 <p>子代理可以在 frontmatter 中定义会话级钩子：</p>
 <div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#f92672">hooks</span>:
 </span></span><span style="display:flex;"><span>  <span style="color:#f92672">PreToolUse</span>:
@@ -7247,17 +7548,13 @@ Agent result (summary only)
 </span></span><span style="display:flex;"><span>          <span style="color:#f92672">command</span>: <span style="color:#e6db74">&#34;./scripts/run-linter.sh&#34;</span>
 </span></span><span style="display:flex;"><span>  <span style="color:#f92672">Stop</span>:    <span style="color:#75715e"># 运行时自动转换为 SubagentStop</span>
 </span></span><span style="display:flex;"><span>    - <span style="color:#f92672">type</span>: <span style="color:#ae81ff">command</span>
-</span></span><span style="display:flex;"><span>      <span style="color:#f92672">command</span>: <span style="color:#e6db74">&#34;./scripts/notify-done.sh&#34;</span>
-</span></span></code></pre></div><p><strong>生命周期</strong>：</p>
+</span></span><span style="display:flex;"><span>      <span style="color:#f92672">command</span>: <span style="color:#e6db74">&#34;./scripts/notify-done.sh&#34;</span></span></span></code></pre></div><p><strong>生命周期</strong>：</p>
 <ul>
 <li>钩子在子代理启动时注册（<code>registerFrontmatterHooks()</code>）</li>
 <li>子代理结束时自动清理（<code>clearSessionHooks()</code>）</li>
 <li><code>Stop</code> 事件在运行时自动转换为 <code>SubagentStop</code></li>
 </ul>
-<h3 id="92-项目级钩子">
-  9.2 项目级钩子
-  <a class="anchor" href="#92-%e9%a1%b9%e7%9b%ae%e7%ba%a7%e9%92%a9%e5%ad%90">#</a>
-</h3>
+<h3 id="92-项目级钩子">9.2 项目级钩子<a class="anchor" href="#92-%e9%a1%b9%e7%9b%ae%e7%ba%a7%e9%92%a9%e5%ad%90">#</a></h3>
 <p>除了 frontmatter 钩子，还可以在 <code>settings.json</code> 中定义响应子代理事件的项目级钩子：</p>
 <div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;"><code class="language-json" data-lang="json"><span style="display:flex;"><span>{
 </span></span><span style="display:flex;"><span>  <span style="color:#f92672">&#34;hooks&#34;</span>: {
@@ -7269,17 +7566,10 @@ Agent result (summary only)
 </span></span><span style="display:flex;"><span>      <span style="color:#f92672">&#34;hooks&#34;</span>: [{ <span style="color:#f92672">&#34;type&#34;</span>: <span style="color:#e6db74">&#34;command&#34;</span>, <span style="color:#f92672">&#34;command&#34;</span>: <span style="color:#e6db74">&#34;./scripts/cleanup-db.sh&#34;</span> }]
 </span></span><span style="display:flex;"><span>    }]
 </span></span><span style="display:flex;"><span>  }
-</span></span><span style="display:flex;"><span>}
-</span></span></code></pre></div><p><strong>源码参考</strong>：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/utils/hooks/registerFrontmatterHooks.ts"><code>src/utils/hooks/registerFrontmatterHooks.ts</code></a>、<a href="https://github.com/oboard/claude-code-rev/blob/main/src/utils/hooks/sessionHooks.ts"><code>src/utils/hooks/sessionHooks.ts</code></a></p>
+</span></span><span style="display:flex;"><span>}</span></span></code></pre></div><p><strong>源码参考</strong>：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/utils/hooks/registerFrontmatterHooks.ts"><code>src/utils/hooks/registerFrontmatterHooks.ts</code></a>、<a href="https://github.com/oboard/claude-code-rev/blob/main/src/utils/hooks/sessionHooks.ts"><code>src/utils/hooks/sessionHooks.ts</code></a></p>
 <hr>
-<h2 id="十agent-teams超越-subagent-的协作">
-  十、Agent Teams：超越 Subagent 的协作
-  <a class="anchor" href="#%e5%8d%81agent-teams%e8%b6%85%e8%b6%8a-subagent-%e7%9a%84%e5%8d%8f%e4%bd%9c">#</a>
-</h2>
-<h3 id="101-架构对比">
-  10.1 架构对比
-  <a class="anchor" href="#101-%e6%9e%b6%e6%9e%84%e5%af%b9%e6%af%94">#</a>
-</h3>
+<h2 id="十agent-teams超越-subagent-的协作">十、Agent Teams：超越 Subagent 的协作<a class="anchor" href="#%e5%8d%81agent-teams%e8%b6%85%e8%b6%8a-subagent-%e7%9a%84%e5%8d%8f%e4%bd%9c">#</a></h2>
+<h3 id="101-架构对比">10.1 架构对比<a class="anchor" href="#101-%e6%9e%b6%e6%9e%84%e5%af%b9%e6%af%94">#</a></h3>
 <p>当任务不仅需要并行，还需要 <strong>相互通信和协作</strong> 时，Subagent 不再够用。Agent Teams 提供了更强大的协作模型：</p>
 <pre tabindex="0"><code>┌─────────────────────────────────────────────────────────┐
 │                    Subagent 模型                          │
@@ -7302,8 +7592,7 @@ Agent result (summary only)
 │    │           └──► Mailbox ◄─┘                         │
 │    │                                                   │
 │    └─── 双向通信，每个 teammate 是独立进程                 │
-└─────────────────────────────────────────────────────────┘
-</code></pre><table>
+└─────────────────────────────────────────────────────────┘</code></pre><table>
   <thead>
       <tr>
           <th>维度</th>
@@ -7339,10 +7628,7 @@ Agent result (summary only)
       </tr>
   </tbody>
 </table>
-<h3 id="102-核心组件">
-  10.2 核心组件
-  <a class="anchor" href="#102-%e6%a0%b8%e5%bf%83%e7%bb%84%e4%bb%b6">#</a>
-</h3>
+<h3 id="102-核心组件">10.2 核心组件<a class="anchor" href="#102-%e6%a0%b8%e5%bf%83%e7%bb%84%e4%bb%b6">#</a></h3>
 <table>
   <thead>
       <tr>
@@ -7376,12 +7662,8 @@ Agent result (summary only)
 </table>
 <p><strong>存储结构</strong>：</p>
 <pre tabindex="0"><code>~/.claude/teams/{team-name}/config.json  # 运行时状态（会话结束后删除）
-~/.claude/tasks/{team-name}/             # 任务列表（会话间持久）
-</code></pre><p><strong>源码参考</strong>：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/tools/shared/spawnMultiAgent.ts"><code>src/tools/shared/spawnMultiAgent.ts</code></a>、<a href="https://github.com/oboard/claude-code-rev/blob/main/src/utils/teammateMailbox.ts"><code>src/utils/teammateMailbox.ts</code></a></p>
-<h3 id="103-子代理定义在-team-中的复用">
-  10.3 子代理定义在 Team 中的复用
-  <a class="anchor" href="#103-%e5%ad%90%e4%bb%a3%e7%90%86%e5%ae%9a%e4%b9%89%e5%9c%a8-team-%e4%b8%ad%e7%9a%84%e5%a4%8d%e7%94%a8">#</a>
-</h3>
+~/.claude/tasks/{team-name}/             # 任务列表（会话间持久）</code></pre><p><strong>源码参考</strong>：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/tools/shared/spawnMultiAgent.ts"><code>src/tools/shared/spawnMultiAgent.ts</code></a>、<a href="https://github.com/oboard/claude-code-rev/blob/main/src/utils/teammateMailbox.ts"><code>src/utils/teammateMailbox.ts</code></a></p>
+<h3 id="103-子代理定义在-team-中的复用">10.3 子代理定义在 Team 中的复用<a class="anchor" href="#103-%e5%ad%90%e4%bb%a3%e7%90%86%e5%ae%9a%e4%b9%89%e5%9c%a8-team-%e4%b8%ad%e7%9a%84%e5%a4%8d%e7%94%a8">#</a></h3>
 <p>Agent Teammate 可以引用已有的 Subagent 定义：</p>
 <pre tabindex="0"><code>&#34;Spawn a teammate using the security-reviewer agent type&#34;
     ↓
@@ -7389,42 +7671,25 @@ Agent result (summary only)
     ↓
 定义正文追加到 teammate 系统提示（而非替换）
     ↓
-协调工具（SendMessage、Task 管理）始终可用
-</code></pre><p><strong>注意</strong>：当 Subagent 定义作为 Teammate 运行时，<code>skills</code> 和 <code>mcpServers</code> 字段 <strong>不被应用</strong> —— Teammate 从项目和用户设置加载这些，和普通会话一样。</p>
+协调工具（SendMessage、Task 管理）始终可用</code></pre><p><strong>注意</strong>：当 Subagent 定义作为 Teammate 运行时，<code>skills</code> 和 <code>mcpServers</code> 字段 <strong>不被应用</strong> —— Teammate 从项目和用户设置加载这些，和普通会话一样。</p>
 <hr>
-<h2 id="十一性能优化策略">
-  十一、性能优化策略
-  <a class="anchor" href="#%e5%8d%81%e4%b8%80%e6%80%a7%e8%83%bd%e4%bc%98%e5%8c%96%e7%ad%96%e7%95%a5">#</a>
-</h2>
-<h3 id="111-prompt-cache-优化">
-  11.1 Prompt Cache 优化
-  <a class="anchor" href="#111-prompt-cache-%e4%bc%98%e5%8c%96">#</a>
-</h3>
+<h2 id="十一性能优化策略">十一、性能优化策略<a class="anchor" href="#%e5%8d%81%e4%b8%80%e6%80%a7%e8%83%bd%e4%bc%98%e5%8c%96%e7%ad%96%e7%95%a5">#</a></h2>
+<h3 id="111-prompt-cache-优化">11.1 Prompt Cache 优化<a class="anchor" href="#111-prompt-cache-%e4%bc%98%e5%8c%96">#</a></h3>
 <p>Claude Code 对 prompt cache 的优化达到了字节级精度：</p>
-<h4 id="agent-列表分离v21199">
-  Agent 列表分离（v2.1.199+）
-  <a class="anchor" href="#agent-%e5%88%97%e8%a1%a8%e5%88%86%e7%a6%bbv21199">#</a>
-</h4>
+<h4 id="agent-列表分离v21199">Agent 列表分离（v2.1.199+）<a class="anchor" href="#agent-%e5%88%97%e8%a1%a8%e5%88%86%e7%a6%bbv21199">#</a></h4>
 <p>动态代理列表曾占 fleet cache_creation tokens 的 ~10.2%。MCP 变化、权限模式变化等都会导致 tool schema 变化，进而使整个 cache 失效。</p>
 <p><strong>解决方案</strong>：将代理列表从 tool description 中分离，作为 attachment message 注入（<code>shouldInjectAgentListInMessages()</code>）：</p>
 <div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;"><code class="language-typescript" data-lang="typescript"><span style="display:flex;"><span><span style="color:#75715e">// src/tools/AgentTool/prompt.ts
 </span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">export</span> <span style="color:#66d9ef">function</span> <span style="color:#a6e22e">shouldInjectAgentListInMessages</span>()<span style="color:#f92672">:</span> <span style="color:#66d9ef">boolean</span> {
 </span></span><span style="display:flex;"><span>  <span style="color:#66d9ef">return</span> <span style="color:#a6e22e">getFeatureValue_CACHED_MAY_BE_STALE</span>(<span style="color:#e6db74">&#39;tengu_agent_list_attach&#39;</span>, <span style="color:#66d9ef">false</span>);
-</span></span><span style="display:flex;"><span>}
-</span></span></code></pre></div><h4 id="fork-字节级精确">
-  Fork 字节级精确
-  <a class="anchor" href="#fork-%e5%ad%97%e8%8a%82%e7%ba%a7%e7%b2%be%e7%a1%ae">#</a>
-</h4>
+</span></span><span style="display:flex;"><span>}</span></span></code></pre></div><h4 id="fork-字节级精确">Fork 字节级精确<a class="anchor" href="#fork-%e5%ad%97%e8%8a%82%e7%ba%a7%e7%b2%be%e7%a1%ae">#</a></h4>
 <p>如前所述，所有 fork 子代理的 API 请求前缀必须字节完全相同。实现方式是：</p>
 <ul>
 <li>Fork 子代理 <strong>不使用</strong> <code>getSystemPrompt()</code> 重建系统提示</li>
 <li>而是直接传递父会话 <strong>已渲染的字节</strong>（<code>toolUseContext.renderedSystemPrompt</code>）</li>
 </ul>
 <p>这避免了 GrowthBook 冷/热启动差异导致的 prompt 不一致。</p>
-<h3 id="112-后台执行模式">
-  11.2 后台执行模式
-  <a class="anchor" href="#112-%e5%90%8e%e5%8f%b0%e6%89%a7%e8%a1%8c%e6%a8%a1%e5%bc%8f">#</a>
-</h3>
+<h3 id="112-后台执行模式">11.2 后台执行模式<a class="anchor" href="#112-%e5%90%8e%e5%8f%b0%e6%89%a7%e8%a1%8c%e6%a8%a1%e5%bc%8f">#</a></h3>
 <div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;"><code class="language-typescript" data-lang="typescript"><span style="display:flex;"><span><span style="color:#75715e">// src/tools/AgentTool/AgentTool.tsx
 </span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">const</span> <span style="color:#a6e22e">PROGRESS_THRESHOLD_MS</span> <span style="color:#f92672">=</span> <span style="color:#ae81ff">2000</span>;  <span style="color:#75715e">// 2秒后显示后台提示
 </span></span></span><span style="display:flex;"><span>
@@ -7434,12 +7699,8 @@ Agent result (summary only)
 </span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">return</span> <span style="color:#ae81ff">120</span><span style="color:#a6e22e">_000</span>;  <span style="color:#75715e">// 120秒自动后台
 </span></span></span><span style="display:flex;"><span>  }
 </span></span><span style="display:flex;"><span>  <span style="color:#66d9ef">return</span> <span style="color:#ae81ff">0</span>;
-</span></span><span style="display:flex;"><span>}
-</span></span></code></pre></div><p>v2.1.198 起，Claude 默认将子代理运行为后台任务。子代理运行超过 120 秒自动转为后台，完成后通知。</p>
-<h3 id="113-扩展思考extended-thinking继承">
-  11.3 扩展思考（Extended Thinking）继承
-  <a class="anchor" href="#113-%e6%89%a9%e5%b1%95%e6%80%9d%e8%80%83extended-thinking%e7%bb%a7%e6%89%bf">#</a>
-</h3>
+</span></span><span style="display:flex;"><span>}</span></span></code></pre></div><p>v2.1.198 起，Claude 默认将子代理运行为后台任务。子代理运行超过 120 秒自动转为后台，完成后通知。</p>
+<h3 id="113-扩展思考extended-thinking继承">11.3 扩展思考（Extended Thinking）继承<a class="anchor" href="#113-%e6%89%a9%e5%b1%95%e6%80%9d%e8%80%83extended-thinking%e7%bb%a7%e6%89%bf">#</a></h3>
 <p>v2.1.198 起，子代理继承父会话的 extended thinking 配置：</p>
 <ul>
 <li>父会话开启 thinking → 子代理开启</li>
@@ -7448,14 +7709,8 @@ Agent result (summary only)
 </ul>
 <p><strong>源码参考</strong>：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/utils/model/agent.ts"><code>src/utils/model/agent.ts</code></a></p>
 <hr>
-<h2 id="十二安全设计">
-  十二、安全设计
-  <a class="anchor" href="#%e5%8d%81%e4%ba%8c%e5%ae%89%e5%85%a8%e8%ae%be%e8%ae%a1">#</a>
-</h2>
-<h3 id="121-权限边界">
-  12.1 权限边界
-  <a class="anchor" href="#121-%e6%9d%83%e9%99%90%e8%be%b9%e7%95%8c">#</a>
-</h3>
+<h2 id="十二安全设计">十二、安全设计<a class="anchor" href="#%e5%8d%81%e4%ba%8c%e5%ae%89%e5%85%a8%e8%ae%be%e8%ae%a1">#</a></h2>
+<h3 id="121-权限边界">12.1 权限边界<a class="anchor" href="#121-%e6%9d%83%e9%99%90%e8%be%b9%e7%95%8c">#</a></h3>
 <p>Subagent 和 Teammate 在安全方面有严格的边界：</p>
 <table>
   <thead>
@@ -7483,10 +7738,7 @@ Agent result (summary only)
       </tr>
   </tbody>
 </table>
-<h3 id="122-工具沙箱">
-  12.2 工具沙箱
-  <a class="anchor" href="#122-%e5%b7%a5%e5%85%b7%e6%b2%99%e7%ae%b1">#</a>
-</h3>
+<h3 id="122-工具沙箱">12.2 工具沙箱<a class="anchor" href="#122-%e5%b7%a5%e5%85%b7%e6%b2%99%e7%ae%b1">#</a></h3>
 <p>以下工具对 Subagent 不可用（即使在 <code>tools</code> 列表中列出）：</p>
 <table>
   <thead>
@@ -7518,10 +7770,7 @@ Agent result (summary only)
       </tr>
   </tbody>
 </table>
-<h3 id="123-插件子代理的额外限制">
-  12.3 插件子代理的额外限制
-  <a class="anchor" href="#123-%e6%8f%92%e4%bb%b6%e5%ad%90%e4%bb%a3%e7%90%86%e7%9a%84%e9%a2%9d%e5%a4%96%e9%99%90%e5%88%b6">#</a>
-</h3>
+<h3 id="123-插件子代理的额外限制">12.3 插件子代理的额外限制<a class="anchor" href="#123-%e6%8f%92%e4%bb%b6%e5%ad%90%e4%bb%a3%e7%90%86%e7%9a%84%e9%a2%9d%e5%a4%96%e9%99%90%e5%88%b6">#</a></h3>
 <p>通过插件安装的子代理不支持以下字段（安全原因）：</p>
 <ul>
 <li><code>hooks</code> — 防止插件注入任意命令</li>
@@ -7529,10 +7778,7 @@ Agent result (summary only)
 <li><code>permissionMode</code> — 防止插件跳过权限检查</li>
 </ul>
 <hr>
-<h2 id="十三sdk-层面的-subagent">
-  十三、SDK 层面的 Subagent
-  <a class="anchor" href="#%e5%8d%81%e4%b8%89sdk-%e5%b1%82%e9%9d%a2%e7%9a%84-subagent">#</a>
-</h2>
+<h2 id="十三sdk-层面的-subagent">十三、SDK 层面的 Subagent<a class="anchor" href="#%e5%8d%81%e4%b8%89sdk-%e5%b1%82%e9%9d%a2%e7%9a%84-subagent">#</a></h2>
 <p>Claude Agent SDK 提供了编程式定义和调用 Subagent 的 API：</p>
 <div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;"><code class="language-typescript" data-lang="typescript"><span style="display:flex;"><span><span style="color:#66d9ef">import</span> { <span style="color:#a6e22e">Agent</span> } <span style="color:#66d9ef">from</span> <span style="color:#e6db74">&#39;@anthropic-ai/claude-agent-sdk&#39;</span>;
 </span></span><span style="display:flex;"><span>
@@ -7545,64 +7791,41 @@ Agent result (summary only)
 </span></span><span style="display:flex;"><span>      <span style="color:#a6e22e">model</span><span style="color:#f92672">:</span> <span style="color:#e6db74">&#39;sonnet&#39;</span>,
 </span></span><span style="display:flex;"><span>    },
 </span></span><span style="display:flex;"><span>  },
-</span></span><span style="display:flex;"><span>});
-</span></span></code></pre></div><p><strong>关键环境变量</strong>：</p>
+</span></span><span style="display:flex;"><span>});</span></span></code></pre></div><p><strong>关键环境变量</strong>：</p>
 <ul>
 <li><code>CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS=1</code> — 禁用所有内置代理，仅使用自定义代理集</li>
 <li>适用于需要将代理定义完全控制在代码中的场景</li>
 </ul>
 <p><strong>源码参考</strong>：<a href="https://github.com/oboard/claude-code-rev/blob/main/src/entrypoints/agentSdkTypes.ts"><code>src/entrypoints/agentSdkTypes.ts</code></a></p>
 <hr>
-<h2 id="十四总结与设计哲学">
-  十四、总结与设计哲学
-  <a class="anchor" href="#%e5%8d%81%e5%9b%9b%e6%80%bb%e7%bb%93%e4%b8%8e%e8%ae%be%e8%ae%a1%e5%93%b2%e5%ad%a6">#</a>
-</h2>
+<h2 id="十四总结与设计哲学">十四、总结与设计哲学<a class="anchor" href="#%e5%8d%81%e5%9b%9b%e6%80%bb%e7%bb%93%e4%b8%8e%e8%ae%be%e8%ae%a1%e5%93%b2%e5%ad%a6">#</a></h2>
 <p>Claude Code 的 Subagent 系统展现了几个核心设计哲学：</p>
-<h3 id="1-上下文隔离context-isolation">
-  1. 上下文隔离（Context Isolation）
-  <a class="anchor" href="#1-%e4%b8%8a%e4%b8%8b%e6%96%87%e9%9a%94%e7%a6%bbcontext-isolation">#</a>
-</h3>
-<blockquote>
+<h3 id="1-上下文隔离context-isolation">1. 上下文隔离（Context Isolation）<a class="anchor" href="#1-%e4%b8%8a%e4%b8%8b%e6%96%87%e9%9a%94%e7%a6%bbcontext-isolation">#</a></h3>
+<blockquote class='book-hint '>
 <p>&ldquo;Subagents work within their own context window.&rdquo;</p>
-</blockquote>
-<p>探索与实现分离是 Subagent 存在的首要理由。通过让探索工作在独立窗口中进行，主会话上下文保持清洁，只接收精炼摘要。</p>
-<h3 id="2-渐进式复杂性progressive-complexity">
-  2. 渐进式复杂性（Progressive Complexity）
-  <a class="anchor" href="#2-%e6%b8%90%e8%bf%9b%e5%bc%8f%e5%a4%8d%e6%9d%82%e6%80%a7progressive-complexity">#</a>
-</h3>
+</blockquote><p>探索与实现分离是 Subagent 存在的首要理由。通过让探索工作在独立窗口中进行，主会话上下文保持清洁，只接收精炼摘要。</p>
+<h3 id="2-渐进式复杂性progressive-complexity">2. 渐进式复杂性（Progressive Complexity）<a class="anchor" href="#2-%e6%b8%90%e8%bf%9b%e5%bc%8f%e5%a4%8d%e6%9d%82%e6%80%a7progressive-complexity">#</a></h3>
 <p>从 <strong>Subagent</strong>（单向结果回传）→ <strong>Fork</strong>（共享 cache，异步通知）→ <strong>Agent Teams</strong>（双向通信，共享 TaskList），Claude Code 提供了三层递进的并行模型。用户可以根据任务的协作需求选择最合适的层次。</p>
-<h3 id="3-prompt-cache-优先cache-first-design">
-  3. Prompt Cache 优先（Cache-First Design）
-  <a class="anchor" href="#3-prompt-cache-%e4%bc%98%e5%85%88cache-first-design">#</a>
-</h3>
+<h3 id="3-prompt-cache-优先cache-first-design">3. Prompt Cache 优先（Cache-First Design）<a class="anchor" href="#3-prompt-cache-%e4%bc%98%e5%85%88cache-first-design">#</a></h3>
 <p>所有优化决策都以最大化 cache 命中率为目标：</p>
 <ul>
 <li>Fork 的字节级精确请求前缀</li>
 <li>Agent 列表从 tool schema 中分离</li>
 <li>系统提示直接传递已渲染字节而非重建</li>
 </ul>
-<h3 id="4-安全默认secure-by-default">
-  4. 安全默认（Secure by Default）
-  <a class="anchor" href="#4-%e5%ae%89%e5%85%a8%e9%bb%98%e8%ae%a4secure-by-default">#</a>
-</h3>
+<h3 id="4-安全默认secure-by-default">4. 安全默认（Secure by Default）<a class="anchor" href="#4-%e5%ae%89%e5%85%a8%e9%bb%98%e8%ae%a4secure-by-default">#</a></h3>
 <ul>
 <li>工具继承为白名单模式（不写 <code>tools</code> = 继承全部，写了 = 仅允许列出的）</li>
 <li>权限冒泡到用户，子代理不能代替用户做决定</li>
 <li>插件子代理被额外限制（无 hooks、无 MCP、无权限模式覆盖）</li>
 </ul>
-<h3 id="5-可扩展性extensibility">
-  5. 可扩展性（Extensibility）
-  <a class="anchor" href="#5-%e5%8f%af%e6%89%a9%e5%b1%95%e6%80%a7extensibility">#</a>
-</h3>
+<h3 id="5-可扩展性extensibility">5. 可扩展性（Extensibility）<a class="anchor" href="#5-%e5%8f%af%e6%89%a9%e5%b1%95%e6%80%a7extensibility">#</a></h3>
 <ul>
 <li>Markdown 定义文件（非代码）让非开发者也能创建子代理</li>
 <li>五级优先级覆盖系统支持从个人到企业的各种场景</li>
 <li>SDK 提供编程式 API 用于自动化场景</li>
 </ul>
-<h3 id="参考文件索引">
-  参考文件索引
-  <a class="anchor" href="#%e5%8f%82%e8%80%83%e6%96%87%e4%bb%b6%e7%b4%a2%e5%bc%95">#</a>
-</h3>
+<h3 id="参考文件索引">参考文件索引<a class="anchor" href="#%e5%8f%82%e8%80%83%e6%96%87%e4%bb%b6%e7%b4%a2%e5%bc%95">#</a></h3>
 <table>
   <thead>
       <tr>
@@ -7696,36 +7919,72 @@ Agent result (summary only)
         
   <div class="flex flex-wrap justify-between">
 
+<div>
 
+</div>
 
+<div>
 
+</div>
 
 </div>
 
 
 
-  <script>(function(){function e(e){const t=window.getSelection(),n=document.createRange();n.selectNodeContents(e),t.removeAllRanges(),t.addRange(n)}document.querySelectorAll("pre code").forEach(t=>{t.addEventListener("click",function(){if(window.getSelection().toString())return;e(t.parentElement),navigator.clipboard&&navigator.clipboard.writeText(t.parentElement.textContent)})})})()</script>
+
+
+  
+  
+  
+  <div class="flex flex-wrap justify-between">
+    <span>
+    
+      <a href="/www6vAIGC/docs/Multi-Agent/openclaw/mulitagent1/" class="flex align-center">
+        <img src="/www6vAIGC/icons/backward.svg" class="book-icon" alt="Backward" />
+        <span>Mulitagent1</span>
+      </a>
+    
+    </span>
+    <span>
+    
+      <a href="/www6vAIGC/docs/Multi-Agent/subagent/subagent/" class="flex align-center">
+        <span>Subagent</span>
+        <img src="/www6vAIGC/icons/forward.svg" class="book-icon" alt="Forward" />
+      </a>
+    
+    </span>
+  </div>
+  
 
 
  
         
-      </footer>
-
-      
   
   <div class="book-comments">
 
 </div>
   
  
+        
+        
+  
+ 
+        
+  
+  
+    <script>(function(){document.querySelectorAll("pre:has(code)").forEach(e=>{e.addEventListener("click",e.focus),e.addEventListener("copy",function(t){if(t.preventDefault(),navigator.clipboard){const t=window.getSelection().toString()||e.textContent;navigator.clipboard.writeText(t)}})})})()</script>
+  
+
+      </footer>
 
       <label for="menu-control" class="hidden book-menu-overlay"></label>
     </div>
 
     
-    <aside class="book-toc">
-      <div class="book-toc-content">
-        
+  
+  <aside class="book-toc">
+    <div class="book-toc-content">
+      
   
 <nav id="TableOfContents">
   <ul>
@@ -7822,15 +8081,24 @@ Agent result (summary only)
 </nav>
 
 
+
+    </div>
+  </aside>
+  
  
-      </div>
-    </aside>
-    
   </main>
 
   
 </body>
 </html>
+
+
+
+
+
+
+
+
 
 
 
